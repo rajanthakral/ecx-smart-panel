@@ -22,7 +22,7 @@ export function getSheetsSyncStatus() {
   return {
     ...syncState,
     configured: Boolean(cfg),
-    sheetId: cfg ? cfg.sheetId : syncState.sheetId,
+    sheetId: (cfg && cfg.sheetId) || syncState.sheetId,
   };
 }
 

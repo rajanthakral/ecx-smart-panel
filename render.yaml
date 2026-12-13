@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: ecx-smart-panel
+    env: node
+    region: singapore
+    plan: free
+    buildCommand: "npm install && npm run build"
+    startCommand: "node server.mjs"
+    envVars:
+      - key: PORT
+        value: 10000
+      - key: ECX_CLOUDINARY_FOLDER
+        value: ecx_smartpanel_photos
+      - key: ECX_GSHEET_WEBHOOK_URL
+        sync: false
+      - key: ECX_GSHEET_SECRET
+        sync: false
+      - key: ECX_GOOGLE_SHEET_ID
+        sync: false
+      - key: ECX_CLOUDINARY_URL
+        sync: false

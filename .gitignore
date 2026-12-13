@@ -1,0 +1,11 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Local private teacher/session data, uploaded photos, and secrets
+data/
+.env
+.env.local
+*.log
+.DS_Store
+*.tsbuildinfo

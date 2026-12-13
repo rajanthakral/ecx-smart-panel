@@ -416,8 +416,8 @@ const server = http.createServer(async (req, res) => {
 
     // 2b. Restore current teacher workspace from auth token
     if (pathname === '/api/teachers/me' && method === 'GET') {
-      const teacher = requireTeacher(req, res);
-      if (!teacher) return;
+      const teacher = getAuthTeacher(req);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
       return sendJson(res, 200, {
         teacher: publicTeacher(teacher),
         decks: store.decks[teacher.id] || [],

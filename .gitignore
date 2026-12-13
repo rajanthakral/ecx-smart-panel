@@ -3,7 +3,7 @@ node_modules/
 dist/
 
 # Local private teacher/session data, uploaded photos, and secrets
-data/
+/data/
 .env
 .env.local
 *.log

@@ -35,7 +35,30 @@ function safeCellString(val) {
   return val;
 }
 
+let syncInFlight = false;
+let pendingSyncPayload = null;
+
 export async function pushStoreToGoogleSheet(store, logEvent = null) {
+  const snapshot = JSON.parse(JSON.stringify(store));
+  pendingSyncPayload = { store: snapshot, logEvent };
+  if (syncInFlight) {
+    return { queued: true };
+  }
+  syncInFlight = true;
+  let lastResult = { ok: true };
+  try {
+    while (pendingSyncPayload) {
+      const next = pendingSyncPayload;
+      pendingSyncPayload = null;
+      lastResult = await executePushStoreToGoogleSheet(next.store, next.logEvent);
+    }
+  } finally {
+    syncInFlight = false;
+  }
+  return lastResult;
+}
+
+async function executePushStoreToGoogleSheet(store, logEvent = null) {
   const cfg = getWebhookConfig();
   if (!cfg) return { skipped: true, reason: 'ECX_GSHEET_WEBHOOK_URL not configured' };
 

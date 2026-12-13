@@ -13,7 +13,13 @@ export function parseCloudinaryConfig() {
     const clean = raw.slice(raw.indexOf('cloudinary://'));
     try {
       const u = new URL(clean);
-      if (u.username && u.password && u.hostname) {
+      if (
+        u.username &&
+        u.password &&
+        u.hostname &&
+        !u.username.includes('<') &&
+        !u.password.includes('<')
+      ) {
         return {
           cloudName: u.hostname,
           apiKey: decodeURIComponent(u.username),

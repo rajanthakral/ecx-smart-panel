@@ -1,0 +1,24 @@
+{
+  "name": "Empirical ConceptX — SmartPanel Studio",
+  "short_name": "ECX Panel",
+  "description": "Empirical ConceptX Interactive Classroom Smart Panel & Teacher Mobile Portal",
+  "start_url": "/?mode=mobile",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#061022",
+  "theme_color": "#061022",
+  "icons": [
+    {
+      "src": "/ecx-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/ecx-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

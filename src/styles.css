@@ -549,14 +549,14 @@ body,
 }
 
 .ecx-header-logo {
-  height: 32px;
+  height: 36px;
   width: auto;
   object-fit: contain;
   display: block;
 }
 
 .ecx-mini-logo {
-  height: 30px;
+  height: 34px;
   width: auto;
   object-fit: contain;
   display: block;
@@ -2467,7 +2467,7 @@ body,
 }
 
 .ecx-lock-logo {
-  height: 76px;
+  height: 90px;
   width: auto;
   display: block;
   object-fit: contain;

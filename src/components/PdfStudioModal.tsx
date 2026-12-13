@@ -17,6 +17,7 @@ import {
   Wand2,
   Zap,
   Trash2,
+  Hand,
 } from 'lucide-react';
 import { Question } from '../types';
 import { createSampleWorksheetPdf } from '../utils/samplePdf';
@@ -62,10 +63,20 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
-  // Book 2-column & Auto-Slice controls
+  // Book 2-column, Mobile Scroll vs Snip, & Auto-Slice controls
   const [columns, setColumns] = useState<1 | 2>(2);
   const [splitRatio, setSplitRatio] = useState<number>(0.5);
   const [instantSnipMode, setInstantSnipMode] = useState<boolean>(false);
+  const [pdfToolMode, setPdfToolMode] = useState<'scroll' | 'snip'>(() => {
+    if (typeof window !== 'undefined') {
+      const isTouchOrNarrow =
+        window.innerWidth <= 820 ||
+        Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+      return isTouchOrNarrow ? 'scroll' : 'snip';
+    }
+    return 'snip';
+  });
+  const [mobilePaneTab, setMobilePaneTab] = useState<'pdf' | 'queue'>('pdf');
   const [slicedQueue, setSlicedQueue] = useState<SlicedQuestion[]>([]);
   const [slicingBusy, setSlicingBusy] = useState<boolean>(false);
 
@@ -286,6 +297,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         flash('Could not detect separate blocks — try drag-snipping directly.');
       } else {
         setSlicedQueue((prev) => [...prev, ...slices]);
+        setMobilePaneTab('queue');
         flash(`Auto-sliced ${slices.length} questions (${columns === 2 ? 'Left → Right columns' : 'Single column'})!`);
       }
     } finally {
@@ -410,7 +422,24 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
           </div>
         </div>
 
-        <div className="pdf-studio-body">
+        <div className="pdf-mobile-pane-tabs">
+          <button
+            type="button"
+            className={mobilePaneTab === 'pdf' ? 'active' : ''}
+            onClick={() => setMobilePaneTab('pdf')}
+          >
+            1. PDF Page
+          </button>
+          <button
+            type="button"
+            className={mobilePaneTab === 'queue' ? 'active' : ''}
+            onClick={() => setMobilePaneTab('queue')}
+          >
+            2. Queue &amp; Add ({slicedQueue.length || (snipDataUrl ? 1 : 0)})
+          </button>
+        </div>
+
+        <div className={`pdf-studio-body mobile-tab-${mobilePaneTab}`}>
           <div className="pdf-viewer-pane">
             {pdfDoc ? (
               <>
@@ -440,6 +469,24 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                       }}
                     >
                       <ChevronRight size={16} />
+                    </button>
+                  </div>
+
+                  {/* Scroll vs Snip mode toggle — prevents accidental cuts while scrolling on phones */}
+                  <div className="segmented-pills" title="Switch between Scroll (finger pan) and Snip Cut">
+                    <button
+                      type="button"
+                      className={pdfToolMode === 'scroll' ? 'active' : ''}
+                      onClick={() => setPdfToolMode('scroll')}
+                    >
+                      <Hand size={13} /> Scroll
+                    </button>
+                    <button
+                      type="button"
+                      className={pdfToolMode === 'snip' ? 'active' : ''}
+                      onClick={() => setPdfToolMode('snip')}
+                    >
+                      <Scissors size={13} /> Snip Cut
                     </button>
                   </div>
 
@@ -493,7 +540,13 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                     <button
                       type="button"
                       className={`btn btn-sm ${instantSnipMode ? 'btn-primary' : 'btn-secondary'}`}
-                      onClick={() => setInstantSnipMode((m) => !m)}
+                      onClick={() => {
+                        setInstantSnipMode((m) => {
+                          const next = !m;
+                          if (next) setPdfToolMode('snip');
+                          return next;
+                        });
+                      }}
                       title="When ON, every drag rectangle immediately adds to the Question Queue!"
                     >
                       <Zap size={14} />
@@ -527,13 +580,15 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
 
                 <div ref={scrollAreaRef} className="pdf-scroll-area">
                   <div className="pdf-instruction-pill">
-                    <Scissors size={14} />
+                    {pdfToolMode === 'scroll' ? <Hand size={14} /> : <Scissors size={14} />}
                     <span>
-                      {instantSnipMode
-                        ? 'Multi-Snip ON: Drag boxes around Q1, Q2, Q3... each drag queues automatically!'
-                        : columns === 2
-                          ? '2-Column Book Mode: Click "Auto-Slice Page" above, or drag any box manually.'
-                          : 'Drag a rectangle anywhere on the page to snip a question or solution.'}
+                      {pdfToolMode === 'scroll'
+                        ? 'Scroll Mode: Swipe freely up & down without cutting. Tap "Snip Cut" or "Auto-Slice Page" when ready.'
+                        : instantSnipMode
+                          ? 'Multi-Snip ON: Drag boxes around Q1, Q2, Q3... each drag queues automatically!'
+                          : columns === 2
+                            ? '2-Column Book Mode: Click "Auto-Slice Page" above, or drag a box to cut.'
+                            : 'Snip Cut Mode: Drag a rectangle anywhere on the page to cut a question.'}
                     </span>
                   </div>
 
@@ -551,10 +606,10 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                     )}
                     <div
                       ref={overlayRef}
-                      className="pdf-crop-overlay"
-                      onPointerDown={handleCropPointerDown}
-                      onPointerMove={handleCropPointerMove}
-                      onPointerUp={handleCropPointerUp}
+                      className={`pdf-crop-overlay ${pdfToolMode === 'scroll' ? 'mode-scroll' : 'mode-snip'}`}
+                      onPointerDown={pdfToolMode === 'snip' ? handleCropPointerDown : undefined}
+                      onPointerMove={pdfToolMode === 'snip' ? handleCropPointerMove : undefined}
+                      onPointerUp={pdfToolMode === 'snip' ? handleCropPointerUp : undefined}
                     >
                       {cropRect && cropRect.w > 4 && cropRect.h > 4 && (
                         <div

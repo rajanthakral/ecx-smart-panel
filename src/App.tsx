@@ -35,6 +35,7 @@ import {
   Question,
   QuestionAttempt,
   SessionSettings,
+  TeacherDeck,
   TeacherProfile,
   UnlockedSession,
 } from './types';
@@ -43,7 +44,7 @@ import {
   DEFAULT_QUESTIONS,
   DEFAULT_SETTINGS,
 } from './data/defaultDeck';
-import { saveTeacherDeck } from './utils/api';
+import { pollPanelSync, saveTeacherDeck } from './utils/api';
 import {
   playCorrectChime,
   playTickSound,
@@ -113,6 +114,7 @@ export function App() {
   const [activeTeacher, setActiveTeacher] = useState<TeacherProfile | null>(null);
   const [activeDeckId, setActiveDeckId] = useState<string>('deck-live');
   const [syncNotice, setSyncNotice] = useState<string>('');
+  const syncVersionRef = useRef<number>(0);
 
   const initial = useMemo(() => loadSavedState(), []);
 
@@ -452,6 +454,7 @@ export function App() {
     setPanelToken(session.panelToken);
     setActiveTeacher(session.teacher);
     setActiveDeckId(session.deck.id);
+    syncVersionRef.current = session.version || Date.now();
     setDeckTitle(session.deck.title);
     const qs = session.deck.questions.length > 0 ? session.deck.questions : DEFAULT_QUESTIONS;
     setQuestions(qs);
@@ -467,6 +470,105 @@ export function App() {
     }));
     loadQuestionState(qs[0], false);
   };
+
+  // Real-Time Live Sync (SSE + 3s poll fallback) between Phone Mobile Portal and Unlocked Smart Panel
+  const applyRemoteDeck = useCallback(
+    (remoteDeck: TeacherDeck, forceSwitch = false) => {
+      if (!remoteDeck || !Array.isArray(remoteDeck.questions) || remoteDeck.questions.length === 0) {
+        return;
+      }
+      setActiveDeckId(remoteDeck.id);
+      setDeckTitle(remoteDeck.title);
+      setQuestions(remoteDeck.questions);
+      if (forceSwitch) {
+        setCurrentIndex(0);
+        setClearBoardSignal((s) => s + 1);
+        loadQuestionState(remoteDeck.questions[0], false);
+      } else {
+        setCurrentIndex((idx) => Math.min(idx, remoteDeck.questions.length - 1));
+      }
+      setSyncNotice('Live Synced from Phone');
+      setTimeout(() => setSyncNotice(''), 2500);
+    },
+    [loadQuestionState]
+  );
+
+  useEffect(() => {
+    if (!panelToken || !activeTeacher) return;
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`/api/events?token=${encodeURIComponent(panelToken)}`);
+      es.addEventListener('deck_updated', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            version?: number;
+            deck?: TeacherDeck;
+          };
+          if (data.version) syncVersionRef.current = data.version;
+          if (data.deck && data.deck.id === activeDeckId) {
+            applyRemoteDeck(data.deck, false);
+          }
+        } catch {
+          // Ignore malformed event
+        }
+      });
+      es.addEventListener('force_deck', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            version?: number;
+            deck?: TeacherDeck;
+          };
+          if (data.version) syncVersionRef.current = data.version;
+          if (data.deck) {
+            applyRemoteDeck(data.deck, true);
+          }
+        } catch {
+          // Ignore malformed event
+        }
+      });
+      es.addEventListener('profile_updated', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            version?: number;
+            teacher?: TeacherProfile;
+          };
+          if (data.version) syncVersionRef.current = data.version;
+          if (data.teacher) {
+            setActiveTeacher(data.teacher);
+            setSettings((prev) => ({
+              ...prev,
+              boardTheme: data.teacher!.boardTheme,
+              layout: data.teacher!.defaultLayout,
+              canvasBg: data.teacher!.canvasBg,
+            }));
+          }
+        } catch {
+          // Ignore malformed event
+        }
+      });
+    } catch {
+      // Fallback polling below handles environments without SSE
+    }
+
+    const pollId = window.setInterval(async () => {
+      try {
+        const res = await pollPanelSync(panelToken, activeDeckId, syncVersionRef.current);
+        if (res.changed) {
+          syncVersionRef.current = res.version;
+          if (res.teacher) setActiveTeacher(res.teacher);
+          if (res.deck) applyRemoteDeck(res.deck, res.deck.id !== activeDeckId);
+        }
+      } catch {
+        // Ignore transient offline errors
+      }
+    }, 3500);
+
+    return () => {
+      es?.close();
+      window.clearInterval(pollId);
+    };
+  }, [panelToken, activeTeacher, activeDeckId, applyRemoteDeck]);
 
   const handleLockPanel = () => {
     setTimerRunning(false);
@@ -641,16 +743,14 @@ export function App() {
         />
 
         <div className="top-right">
-          {/* Active Teacher Custom Identity Badge */}
           <div className="teacher-identity-pill" title={activeTeacher.greeting || activeTeacher.subject}>
             <UserCheck size={14} style={{ color: activeTeacher.accentColor }} />
             <span>{activeTeacher.name}</span>
           </div>
 
-          <div className="scoreboard-pill" title="Session Score (click Controls to adjust)">
-            <Trophy size={15} className="trophy-icon" />
+          <div className="scoreboard-pill" title="Session Score">
+            <Trophy size={14} className="trophy-icon" />
             <span className="team-chip">
-              <span>Score:</span>
               <strong>{score}</strong>
             </span>
           </div>
@@ -661,8 +761,8 @@ export function App() {
             onClick={() => setPdfModalOpen(true)}
             title="Upload PDF & Snip Questions"
           >
-            <FileText size={17} />
-            <span>PDF Studio</span>
+            <FileText size={16} />
+            <span>PDF</span>
           </button>
 
           <button
@@ -671,17 +771,8 @@ export function App() {
             onClick={() => setEditorModalOpen(true)}
             title="Edit Questions & Deck"
           >
-            <Edit3 size={17} />
-            <span>Edit All</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary top-icon-btn"
-            onClick={handleSyncDeckBack}
-            title="Save Changes Back to Teacher Profile"
-          >
-            <CloudUpload size={17} />
+            <Edit3 size={16} />
+            <span>Edit</span>
           </button>
 
           <button
@@ -690,29 +781,7 @@ export function App() {
             onClick={() => setSettingsModalOpen(true)}
             title="Teacher Control Center & Report"
           >
-            <Sliders size={18} />
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary top-icon-btn"
-            onClick={() =>
-              updateSettings({
-                boardTheme: settings.boardTheme === 'dark' ? 'light' : 'dark',
-              })
-            }
-            title="Toggle Dark / Light Board"
-          >
-            {settings.boardTheme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary top-icon-btn"
-            onClick={toggleFullscreen}
-            title="Toggle Fullscreen Smart Panel Mode"
-          >
-            {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+            <Sliders size={16} />
           </button>
 
           <button
@@ -729,16 +798,15 @@ export function App() {
 
       {syncNotice && <div className="sync-float-pill">{syncNotice}</div>}
 
-      {/* Secondary Smart Panel Control Strip */}
+      {/* Slim, Clean View Strip */}
       <div className="sub-toolbar">
         <div className="layout-switcher">
-          <span className="sub-label">Board View:</span>
           {(
             [
-              ['split', 'Split Solve', Columns],
-              ['annotate', 'Draw Over Q', PenTool],
-              ['question', 'Focus Q', LayoutTemplate],
-              ['whiteboard', 'Whiteboard', Monitor],
+              ['split', 'Split', Columns],
+              ['annotate', 'Draw Over', PenTool],
+              ['question', 'Question', LayoutTemplate],
+              ['whiteboard', 'Board', Monitor],
             ] as [BoardLayout, string, React.FC<{ size?: number }>][]
           ).map(([mode, label, Icon]) => (
             <button
@@ -747,7 +815,7 @@ export function App() {
               className={`layout-btn ${settings.layout === mode ? 'active' : ''}`}
               onClick={() => updateSettings({ layout: mode })}
             >
-              <Icon size={15} />
+              <Icon size={14} />
               <span>{label}</span>
             </button>
           ))}
@@ -760,8 +828,8 @@ export function App() {
               className={`override-btn ${hintOpen ? 'active' : ''}`}
               onClick={() => setHintOpen((h) => !h)}
             >
-              <Lightbulb size={15} />
-              <span>{hintOpen ? 'Hide Hint' : 'Show Hint'}</span>
+              <Lightbulb size={14} />
+              <span>{hintOpen ? 'Hide Hint' : 'Hint'}</span>
             </button>
           )}
 
@@ -771,7 +839,7 @@ export function App() {
               className="override-btn warn"
               onClick={() => setTeacherOverrideUnlock(true)}
             >
-              <Unlock size={15} />
+              <Unlock size={14} />
               <span>Unlock Answer</span>
             </button>
           )}
@@ -779,10 +847,33 @@ export function App() {
           <button
             type="button"
             className="override-btn"
-            onClick={() => setEditorModalOpen(true)}
+            onClick={handleSyncDeckBack}
+            title="Save changes back to your Teacher Profile & Google Sheet"
           >
-            <Edit3 size={15} />
-            <span>Quick Edit Q{currentIndex + 1}</span>
+            <CloudUpload size={14} />
+            <span>Save</span>
+          </button>
+
+          <button
+            type="button"
+            className="override-btn"
+            onClick={() =>
+              updateSettings({
+                boardTheme: settings.boardTheme === 'dark' ? 'light' : 'dark',
+              })
+            }
+            title="Toggle Dark / Light Board"
+          >
+            {settings.boardTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+
+          <button
+            type="button"
+            className="override-btn"
+            onClick={toggleFullscreen}
+            title="Toggle Fullscreen"
+          >
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
         </div>
       </div>

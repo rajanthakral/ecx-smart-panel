@@ -4,7 +4,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
+  deleteCloudImage,
   getPhotoStorageStatus,
+  listCloudImages,
   offloadDeckImages,
   persistImageDataUrl,
 } from './server/photoStorage.mjs';
@@ -37,8 +39,7 @@ if (fs.existsSync(ENV_PATH)) {
 }
 
 const PORT = Number(process.env.PORT || 5180);
-
-const CODE_TTL_MS = 2 * 60 * 1000; // 2 minutes single-use lifetime
+const CODE_TTL_MS = 2 * 60 * 1000;
 
 function hashPasscode(passcode) {
   return crypto.createHash('sha256').update(String(passcode)).digest('hex');
@@ -48,90 +49,35 @@ function createInitialStore() {
   return {
     teachers: [
       {
-        id: 't-aarav',
-        name: 'Aarav Sir',
-        subject: 'Mathematics & Physics',
-        passcodeHash: hashPasscode('1234'),
+        id: 't-prateek',
+        name: 'Prateek Sir',
+        subject: 'Physics',
+        passcodeHash: hashPasscode('5455'),
+        isAdmin: true,
         accentColor: '#f59e0b',
         boardTheme: 'dark',
         defaultLayout: 'split',
         canvasBg: 'grid',
-        greeting: 'Focus, Solve & Beat the Clock!',
-      },
-      {
-        id: 't-priya',
-        name: "Priya Ma'am",
-        subject: 'Science & Chemistry',
-        passcodeHash: hashPasscode('5678'),
-        accentColor: '#10b981',
-        boardTheme: 'light',
-        defaultLayout: 'annotate',
-        canvasBg: 'dots',
-        greeting: 'Think Clearly — Every Step Counts!',
+        greeting: 'Empirical ConceptX — Focus, Solve & Beat the Clock!',
       },
     ],
     decks: {
-      't-aarav': [
+      't-prateek': [
         {
-          id: 'deck-aarav-1',
-          title: 'Kinematics & Algebra Sprint',
+          id: 'deck-prateek-1',
+          title: 'Physics & Concept Sprint',
           updatedAt: Date.now(),
           questions: [
             {
-              id: 'q-a-1',
+              id: 'q-p-init-1',
               title: 'Speed, Distance & Time',
-              subject: 'Mathematics',
+              subject: 'Physics',
               prompt:
-                'A train travels 120 km at a constant speed in 2 hours. If its speed increases by 20 km/h, how long will it take to travel 240 km?',
+                'A train travels 120 km at a uniform speed in 2 hours. If its speed increases by 20 km/h, how long will it take to cover 240 km?',
               correctAnswer: '3 hours',
               hint: 'First find original speed: 120 ÷ 2.',
               explanation: 'Original speed = 60 km/h. New speed = 80 km/h. Time = 240 ÷ 80 = 3 hours.',
               timerSeconds: 45,
-              points: 10,
-            },
-            {
-              id: 'q-a-2',
-              title: 'Linear Equation Challenge',
-              subject: 'Algebra',
-              prompt: 'Solve step-by-step on the board:\n3(x − 4) + 2x = 23',
-              correctAnswer: 'x = 7',
-              hint: 'Expand 3(x − 4) first to 3x − 12.',
-              explanation: '5x − 12 = 23 ⇒ 5x = 35 ⇒ x = 7.',
-              timerSeconds: 60,
-              points: 15,
-            },
-          ],
-        },
-      ],
-      't-priya': [
-        {
-          id: 'deck-priya-1',
-          title: 'Matter, Light & Reactions',
-          updatedAt: Date.now(),
-          questions: [
-            {
-              id: 'q-p-1',
-              title: 'Latent Heat of Vaporization',
-              subject: 'Science',
-              prompt:
-                'During boiling of pure water at 100°C, heat is continuously supplied yet the temperature stays at 100°C. Where does that energy go?',
-              correctAnswer: 'Breaks intermolecular bonds to turn liquid water into steam',
-              hint: 'Think about change of state vs kinetic energy.',
-              explanation:
-                'Supplied thermal energy is absorbed as latent heat to overcome intermolecular forces and convert liquid into vapor.',
-              timerSeconds: 40,
-              points: 10,
-            },
-            {
-              id: 'q-p-2',
-              title: 'Refraction of Light',
-              subject: 'Optics',
-              prompt:
-                'When a ray of light enters glass from air, which wave property remains unchanged?',
-              correctAnswer: 'Frequency',
-              hint: 'Depends only on the source of light.',
-              explanation: 'Frequency stays constant; speed and wavelength both decrease in glass.',
-              timerSeconds: 30,
               points: 10,
             },
           ],
@@ -152,7 +98,9 @@ function ensureStore() {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
-    if (!Array.isArray(parsed.teachers)) throw new Error('Invalid store');
+    if (!Array.isArray(parsed.teachers) || parsed.teachers.length === 0) {
+      throw new Error('Invalid store');
+    }
     return parsed;
   } catch {
     const initial = createInitialStore();
@@ -168,14 +116,64 @@ function saveStore(logEvent = null) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
-  // Non-blocking background sync to dedicated ECX Google Sheet
   pushStoreToGoogleSheet(store, logEvent).catch(() => {});
 }
 
-// In-memory active sessions & single-use codes (never written to disk so codes don't persist past restart)
+// Active sessions, single-use codes & real-time SSE listeners
 const activeTokens = new Map(); // token -> teacherId
 const pendingCodes = new Map(); // code -> { teacherId, deckId, expiresAt }
 const failedAttempts = new Map(); // ip -> { count, blockedUntil }
+const sseClients = new Map(); // teacherId -> Set<ServerResponse>
+const teacherSyncVersions = new Map(); // teacherId -> number
+
+function bumpTeacherSync(teacherId, eventType, payload = {}) {
+  const version = Date.now();
+  teacherSyncVersions.set(teacherId, version);
+  const clients = sseClients.get(teacherId);
+  if (clients && clients.size > 0) {
+    const msg = `event: ${eventType}\ndata: ${JSON.stringify({ version, ...payload })}\n\n`;
+    for (const res of clients) {
+      try {
+        res.write(msg);
+      } catch {
+        clients.delete(res);
+      }
+    }
+  }
+  return version;
+}
+
+function getAllReferencedImageUrls() {
+  const set = new Set();
+  for (const deckList of Object.values(store.decks || {})) {
+    for (const deck of deckList || []) {
+      for (const q of deck.questions || []) {
+        if (q.imageDataUrl) set.add(q.imageDataUrl);
+        if (q.solutionImageDataUrl) set.add(q.solutionImageDataUrl);
+      }
+    }
+  }
+  return set;
+}
+
+async function cleanupOrphanedUrls(candidateUrls) {
+  if (!candidateUrls || candidateUrls.length === 0) return;
+  const stillUsed = getAllReferencedImageUrls();
+  for (const url of candidateUrls) {
+    if (url && !stillUsed.has(url)) {
+      await deleteCloudImage({ url }, UPLOADS_DIR).catch(() => {});
+    }
+  }
+}
+
+function collectDeckUrls(deck) {
+  const urls = [];
+  for (const q of deck?.questions || []) {
+    if (q.imageDataUrl) urls.push(q.imageDataUrl);
+    if (q.solutionImageDataUrl) urls.push(q.solutionImageDataUrl);
+  }
+  return urls;
+}
 
 function pruneExpiredCodes() {
   const now = Date.now();
@@ -191,6 +189,7 @@ function publicTeacher(t) {
     id: t.id,
     name: t.name,
     subject: t.subject,
+    isAdmin: Boolean(t.isAdmin || t.id === 't-prateek'),
     accentColor: t.accentColor,
     boardTheme: t.boardTheme,
     defaultLayout: t.defaultLayout,
@@ -232,9 +231,9 @@ function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
   });
 }
 
-function getAuthTeacher(req) {
+function getAuthTeacher(req, tokenOverride = '') {
   const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const token = tokenOverride || (auth.startsWith('Bearer ') ? auth.slice(7).trim() : '');
   if (!token) return null;
   const teacherId = activeTokens.get(token);
   if (!teacherId) return null;
@@ -258,7 +257,6 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
   const method = req.method || 'GET';
 
-  // CORS for LAN convenience
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
@@ -269,7 +267,76 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    // 0. Health & Cloud Storage / Google Sheet Status
+    // 0. Real-Time SSE Stream for live Mobile -> Smart Panel sync
+    if (pathname === '/api/events' && method === 'GET') {
+      const token = url.searchParams.get('token') || '';
+      const teacher = getAuthTeacher(req, token);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      });
+      res.write(`event: ready\ndata: ${JSON.stringify({ version: teacherSyncVersions.get(teacher.id) || Date.now() })}\n\n`);
+
+      let set = sseClients.get(teacher.id);
+      if (!set) {
+        set = new Set();
+        sseClients.set(teacher.id, set);
+      }
+      set.add(res);
+
+      const ping = setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          clearInterval(ping);
+        }
+      }, 20000);
+
+      req.on('close', () => {
+        clearInterval(ping);
+        set.delete(res);
+      });
+      return;
+    }
+
+    // Live polling fallback endpoint for Smart Panel
+    if (pathname === '/api/panel/sync' && method === 'GET') {
+      const teacher = getAuthTeacher(req);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
+      const deckId = url.searchParams.get('deckId') || '';
+      const since = Number(url.searchParams.get('since') || '0');
+      const currentVersion = teacherSyncVersions.get(teacher.id) || 0;
+      if (since && currentVersion <= since) {
+        return sendJson(res, 200, { changed: false, version: currentVersion });
+      }
+      const decks = store.decks[teacher.id] || [];
+      const deck = decks.find((d) => d.id === deckId) || decks[0] || null;
+      return sendJson(res, 200, {
+        changed: true,
+        version: currentVersion,
+        teacher: publicTeacher(teacher),
+        deck,
+        allDecks: decks.map((d) => ({ id: d.id, title: d.title, count: d.questions.length })),
+      });
+    }
+
+    // Push a chosen deck immediately to the already-unlocked Smart Panel
+    if (pathname === '/api/panel/push-live' && method === 'POST') {
+      const teacher = getAuthTeacher(req);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
+      const body = await readJsonBody(req);
+      const decks = store.decks[teacher.id] || [];
+      const deck = decks.find((d) => d.id === body.deckId) || decks[0];
+      if (!deck) return sendJson(res, 404, { error: 'Lesson deck not found.' });
+
+      bumpTeacherSync(teacher.id, 'force_deck', { deck });
+      return sendJson(res, 200, { ok: true, deckTitle: deck.title });
+    }
+
+    // Cloud & Storage status
     if (pathname === '/api/cloud/status' && method === 'GET') {
       return sendJson(res, 200, {
         ok: true,
@@ -304,7 +371,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { url: urlOut, storage: getPhotoStorageStatus() });
     }
 
-    // Serve local uploaded fallback photos from /uploads/*
+    // Serve local fallback photos from /uploads/*
     if (pathname.startsWith('/uploads/') && method === 'GET') {
       const safeName = path.basename(pathname.slice('/uploads/'.length));
       const imgPath = path.join(UPLOADS_DIR, safeName);
@@ -327,7 +394,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 2. Teacher Login (from Mobile/Home Portal)
+    // 2. Teacher Login
     if (pathname === '/api/teachers/login' && method === 'POST') {
       const body = await readJsonBody(req);
       const teacher = store.teachers.find((t) => t.id === body.teacherId);
@@ -346,58 +413,28 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 3. Register new teacher profile
-    if (pathname === '/api/teachers/register' && method === 'POST') {
+    // 3. Change own passcode (any authenticated teacher)
+    if (pathname === '/api/teachers/change-passcode' && method === 'PUT') {
+      const teacher = getAuthTeacher(req);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
       const body = await readJsonBody(req);
-      const name = String(body.name || '').trim();
-      const subject = String(body.subject || 'General').trim();
-      const passcode = String(body.passcode || '').trim();
-      if (!name || passcode.length < 4) {
-        return sendJson(res, 400, {
-          error: 'Name and at least a 4-digit/char passcode are required.',
-        });
+      const oldPass = String(body.oldPasscode || '').trim();
+      const newPass = String(body.newPasscode || '').trim();
+      if (teacher.passcodeHash !== hashPasscode(oldPass)) {
+        return sendJson(res, 401, { error: 'Current passcode is incorrect.' });
       }
-      const id = `t-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${crypto.randomBytes(2).toString('hex')}`;
-      const newTeacher = {
-        id,
-        name,
-        subject,
-        passcodeHash: hashPasscode(passcode),
-        accentColor: body.accentColor || '#a855f7',
-        boardTheme: body.boardTheme === 'light' ? 'light' : 'dark',
-        defaultLayout: body.defaultLayout || 'split',
-        canvasBg: body.canvasBg || 'grid',
-        greeting: String(body.greeting || `Welcome to ${name}'s Class`).trim(),
-      };
-      store.teachers.push(newTeacher);
-      store.decks[id] = [
-        {
-          id: `deck-${id}-1`,
-          title: `${name}'s First Lesson`,
-          updatedAt: Date.now(),
-          questions: [
-            {
-              id: `q-init-${Date.now()}`,
-              title: 'Warm-up Question',
-              subject,
-              prompt: 'Edit this question from your Mobile Portal or upload a PDF!',
-              correctAnswer: '',
-              hint: '',
-              explanation: '',
-              timerSeconds: 45,
-              points: 10,
-            },
-          ],
-        },
-      ];
-      saveStore();
-      const token = crypto.randomBytes(24).toString('hex');
-      activeTokens.set(token, id);
-      return sendJson(res, 201, {
-        token,
-        teacher: publicTeacher(newTeacher),
-        decks: store.decks[id],
+      if (newPass.length < 4) {
+        return sendJson(res, 400, { error: 'New passcode must be at least 4 characters.' });
+      }
+      teacher.passcodeHash = hashPasscode(newPass);
+      saveStore({
+        action: 'CHANGE_PASSCODE',
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        deckId: '',
+        deckTitle: '',
       });
+      return sendJson(res, 200, { ok: true });
     }
 
     // 4. Update authenticated teacher's custom interface
@@ -415,10 +452,194 @@ const server = http.createServer(async (req, res) => {
       if (body.canvasBg) teacher.canvasBg = body.canvasBg;
       if (body.greeting !== undefined) teacher.greeting = String(body.greeting).trim();
       saveStore();
+      bumpTeacherSync(teacher.id, 'profile_updated', { teacher: publicTeacher(teacher) });
       return sendJson(res, 200, { teacher: publicTeacher(teacher) });
     }
 
-    // 5. Save / Update a Deck for authenticated teacher
+    // ==================== ADMIN ENDPOINTS (Prateek Sir) ====================
+    if (pathname === '/api/admin/teachers' && method === 'POST') {
+      const admin = getAuthTeacher(req);
+      if (!admin || !publicTeacher(admin).isAdmin) {
+        return sendJson(res, 403, { error: 'Admin access required.' });
+      }
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      const subject = String(body.subject || 'General').trim();
+      const passcode = String(body.passcode || '').trim();
+      if (!name || passcode.length < 4) {
+        return sendJson(res, 400, {
+          error: 'Teacher name and at least a 4-character passcode are required.',
+        });
+      }
+      const id = `t-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${crypto.randomBytes(2).toString('hex')}`;
+      const newTeacher = {
+        id,
+        name,
+        subject,
+        passcodeHash: hashPasscode(passcode),
+        isAdmin: Boolean(body.isAdmin),
+        accentColor: body.accentColor || '#f59e0b',
+        boardTheme: body.boardTheme === 'light' ? 'light' : 'dark',
+        defaultLayout: body.defaultLayout || 'split',
+        canvasBg: body.canvasBg || 'grid',
+        greeting: String(body.greeting || `Welcome to ${name}'s Class!`).trim(),
+      };
+      store.teachers.push(newTeacher);
+      store.decks[id] = [
+        {
+          id: `deck-${id}-1`,
+          title: `${name}'s Lesson 1`,
+          updatedAt: Date.now(),
+          questions: [
+            {
+              id: `q-init-${Date.now()}`,
+              title: 'Question 1',
+              subject,
+              prompt: 'Upload a PDF or edit this question to get started.',
+              correctAnswer: '',
+              hint: '',
+              explanation: '',
+              timerSeconds: 45,
+              points: 10,
+            },
+          ],
+        },
+      ];
+      saveStore({
+        action: 'ADMIN_ADD_TEACHER',
+        teacherId: newTeacher.id,
+        teacherName: newTeacher.name,
+        deckId: '',
+        deckTitle: '',
+      });
+      return sendJson(res, 201, {
+        teacher: publicTeacher(newTeacher),
+        teachers: store.teachers.map(publicTeacher),
+      });
+    }
+
+    if (pathname.startsWith('/api/admin/teachers/') && pathname.endsWith('/passcode') && method === 'PUT') {
+      const admin = getAuthTeacher(req);
+      if (!admin || !publicTeacher(admin).isAdmin) {
+        return sendJson(res, 403, { error: 'Admin access required.' });
+      }
+      const targetId = pathname.slice('/api/admin/teachers/'.length, -'/passcode'.length);
+      const target = store.teachers.find((t) => t.id === targetId);
+      if (!target) return sendJson(res, 404, { error: 'Teacher not found.' });
+      const body = await readJsonBody(req);
+      const newPass = String(body.newPasscode || '').trim();
+      if (newPass.length < 4) {
+        return sendJson(res, 400, { error: 'Passcode must be at least 4 characters.' });
+      }
+      target.passcodeHash = hashPasscode(newPass);
+      saveStore({
+        action: 'ADMIN_RESET_PASSCODE',
+        teacherId: target.id,
+        teacherName: target.name,
+        deckId: '',
+        deckTitle: '',
+      });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname.startsWith('/api/admin/teachers/') && method === 'DELETE') {
+      const admin = getAuthTeacher(req);
+      if (!admin || !publicTeacher(admin).isAdmin) {
+        return sendJson(res, 403, { error: 'Admin access required.' });
+      }
+      const targetId = pathname.slice('/api/admin/teachers/'.length);
+      if (targetId === admin.id) {
+        return sendJson(res, 400, { error: 'Admin cannot remove their own account.' });
+      }
+      const target = store.teachers.find((t) => t.id === targetId);
+      if (!target) return sendJson(res, 404, { error: 'Teacher not found.' });
+
+      const removedUrls = [];
+      for (const d of store.decks[targetId] || []) {
+        removedUrls.push(...collectDeckUrls(d));
+      }
+      store.teachers = store.teachers.filter((t) => t.id !== targetId);
+      delete store.decks[targetId];
+      // Revoke tokens for deleted teacher
+      for (const [tok, tid] of activeTokens.entries()) {
+        if (tid === targetId) activeTokens.delete(tok);
+      }
+      saveStore({
+        action: 'ADMIN_REMOVE_TEACHER',
+        teacherId: targetId,
+        teacherName: target.name,
+        deckId: '',
+        deckTitle: '',
+      });
+      cleanupOrphanedUrls(removedUrls).catch(() => {});
+      return sendJson(res, 200, { teachers: store.teachers.map(publicTeacher) });
+    }
+
+    // List all Cloudinary & local photos (Admin only)
+    if (pathname === '/api/admin/photos' && method === 'GET') {
+      const admin = getAuthTeacher(req);
+      if (!admin || !publicTeacher(admin).isAdmin) {
+        return sendJson(res, 403, { error: 'Admin access required.' });
+      }
+      const data = await listCloudImages(UPLOADS_DIR, getAllReferencedImageUrls());
+      return sendJson(res, 200, data);
+    }
+
+    // Delete specific photo from Cloudinary/local and unlink from any question if requested
+    if (pathname === '/api/admin/photos/delete' && method === 'POST') {
+      const teacher = getAuthTeacher(req);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
+      const body = await readJsonBody(req);
+      const delRes = await deleteCloudImage(
+        { url: body.url, publicId: body.publicId },
+        UPLOADS_DIR
+      );
+      if (!delRes.ok) {
+        return sendJson(res, 500, { error: delRes.error || 'Failed to delete photo.' });
+      }
+      // Unlink deleted URL from decks if present
+      if (body.url) {
+        let changed = false;
+        for (const deckList of Object.values(store.decks || {})) {
+          for (const deck of deckList || []) {
+            for (const q of deck.questions || []) {
+              if (q.imageDataUrl === body.url) {
+                delete q.imageDataUrl;
+                changed = true;
+              }
+              if (q.solutionImageDataUrl === body.url) {
+                delete q.solutionImageDataUrl;
+                changed = true;
+              }
+            }
+          }
+        }
+        if (changed) saveStore();
+      }
+      return sendJson(res, 200, { ok: true, result: delRes });
+    }
+
+    // Delete all unused Cloudinary/local photos at once (Admin only)
+    if (pathname === '/api/admin/photos/cleanup-unused' && method === 'POST') {
+      const admin = getAuthTeacher(req);
+      if (!admin || !publicTeacher(admin).isAdmin) {
+        return sendJson(res, 403, { error: 'Admin access required.' });
+      }
+      const { items } = await listCloudImages(UPLOADS_DIR, getAllReferencedImageUrls());
+      const unused = items.filter((it) => !it.inUse);
+      let deletedCount = 0;
+      for (const it of unused) {
+        const resDel = await deleteCloudImage(
+          { url: it.url, publicId: it.publicId },
+          UPLOADS_DIR
+        );
+        if (resDel.ok) deletedCount++;
+      }
+      const refreshed = await listCloudImages(UPLOADS_DIR, getAllReferencedImageUrls());
+      return sendJson(res, 200, { ok: true, deletedCount, ...refreshed });
+    }
+
+    // 5. Save / Update a Deck (auto-uploads new images & auto-cleans removed ones + broadcasts live!)
     if (pathname === '/api/decks/save' && method === 'POST') {
       const teacher = getAuthTeacher(req);
       if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
@@ -427,15 +648,17 @@ const server = http.createServer(async (req, res) => {
       if (!deck || !Array.isArray(deck.questions) || deck.questions.length === 0) {
         return sendJson(res, 400, { error: 'Deck must contain at least 1 question.' });
       }
-      const processedQuestions = await offloadDeckImages(deck.questions, UPLOADS_DIR);
       const list = store.decks[teacher.id] || [];
+      const existingIdx = list.findIndex((d) => d.id === deck.id);
+      const oldUrls = existingIdx >= 0 ? collectDeckUrls(list[existingIdx]) : [];
+
+      const processedQuestions = await offloadDeckImages(deck.questions, UPLOADS_DIR);
       const savedDeck = {
         id: deck.id || `deck-${Date.now()}`,
         title: String(deck.title || 'Untitled Lesson').trim(),
         updatedAt: Date.now(),
         questions: processedQuestions,
       };
-      const existingIdx = list.findIndex((d) => d.id === savedDeck.id);
       if (existingIdx >= 0) {
         list[existingIdx] = savedDeck;
       } else {
@@ -449,21 +672,34 @@ const server = http.createServer(async (req, res) => {
         deckId: savedDeck.id,
         deckTitle: savedDeck.title,
       });
+      cleanupOrphanedUrls(oldUrls).catch(() => {});
+      bumpTeacherSync(teacher.id, 'deck_updated', { deck: savedDeck });
       return sendJson(res, 200, { deck: savedDeck, decks: list });
     }
 
-    // 6. Delete a Deck
+    // 6. Delete a Deck (and free its orphaned Cloudinary photos)
     if (pathname.startsWith('/api/decks/') && method === 'DELETE') {
       const teacher = getAuthTeacher(req);
       if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
       const deckId = pathname.slice('/api/decks/'.length);
       const list = store.decks[teacher.id] || [];
+      const targetDeck = list.find((d) => d.id === deckId);
+      const removedUrls = collectDeckUrls(targetDeck);
+
       store.decks[teacher.id] = list.filter((d) => d.id !== deckId);
-      saveStore();
+      saveStore({
+        action: 'DELETE_DECK',
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        deckId,
+        deckTitle: targetDeck?.title || '',
+      });
+      cleanupOrphanedUrls(removedUrls).catch(() => {});
+      bumpTeacherSync(teacher.id, 'deck_deleted', { deckId });
       return sendJson(res, 200, { decks: store.decks[teacher.id] });
     }
 
-    // 7. Generate a UNIQUE single-use 6-digit unlock code (from Teacher Mobile Website)
+    // 7. Generate a UNIQUE single-use 6-digit unlock code
     if (pathname === '/api/unlock/generate' && method === 'POST') {
       const teacher = getAuthTeacher(req);
       if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
@@ -475,7 +711,6 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Create or select a lesson deck first.' });
       }
 
-      // Remove any previous unused code by this same teacher so only the newest code is valid
       for (const [existingCode, entry] of pendingCodes.entries()) {
         if (entry.teacherId === teacher.id) {
           pendingCodes.delete(existingCode);
@@ -502,7 +737,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 8. Verify & BURN unique code on the Coaching Smart Panel
+    // 8. Verify & BURN unique code on Smart Panel
     if (pathname === '/api/unlock/verify' && method === 'POST') {
       pruneExpiredCodes();
       const clientIp = req.socket.remoteAddress || 'local';
@@ -531,7 +766,6 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      // Single-use: burn code immediately so students can NEVER reuse it!
       pendingCodes.delete(code);
       failedAttempts.delete(clientIp);
 
@@ -542,11 +776,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { error: 'Teacher or lesson deck no longer exists.' });
       }
 
-      // Issue a short-lived panel session token so teacher can also save edits back from the Smart Panel!
       const panelToken = crypto.randomBytes(24).toString('hex');
       activeTokens.set(panelToken, teacher.id);
 
-      // Log unlock event to dedicated ECX Google Sheet
       pushStoreToGoogleSheet(store, {
         action: 'UNLOCK_PANEL',
         teacherId: teacher.id,
@@ -557,6 +789,7 @@ const server = http.createServer(async (req, res) => {
 
       return sendJson(res, 200, {
         panelToken,
+        version: teacherSyncVersions.get(teacher.id) || Date.now(),
         teacher: publicTeacher(teacher),
         deck,
         allDecks: decks.map((d) => ({ id: d.id, title: d.title, count: d.questions.length })),

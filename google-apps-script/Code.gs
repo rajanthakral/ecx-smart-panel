@@ -73,7 +73,7 @@ function doGet(e) {
     }
     const ss = getTargetSpreadsheet(params.sheetId);
     const tSheet = getOrCreateSheet(ss, 'ECX_Teachers', [
-      'id', 'name', 'subject', 'passcodeHash', 'accentColor', 'boardTheme', 'defaultLayout', 'canvasBg', 'greeting', 'updatedAt'
+      'id', 'name', 'subject', 'passcodeHash', 'isAdmin', 'accentColor', 'boardTheme', 'defaultLayout', 'canvasBg', 'greeting', 'updatedAt'
     ]);
     const dSheet = getOrCreateSheet(ss, 'ECX_Decks', [
       'id', 'teacherId', 'title', 'updatedAt'
@@ -106,7 +106,7 @@ function doPost(e) {
 
     const ss = getTargetSpreadsheet(body.sheetId);
 
-    const tHeaders = ['id', 'name', 'subject', 'passcodeHash', 'accentColor', 'boardTheme', 'defaultLayout', 'canvasBg', 'greeting', 'updatedAt'];
+    const tHeaders = ['id', 'name', 'subject', 'passcodeHash', 'isAdmin', 'accentColor', 'boardTheme', 'defaultLayout', 'canvasBg', 'greeting', 'updatedAt'];
     const dHeaders = ['id', 'teacherId', 'title', 'updatedAt'];
     const qHeaders = ['id', 'deckId', 'teacherId', 'orderIndex', 'title', 'subject', 'prompt', 'imageDataUrl', 'solutionImageDataUrl', 'correctAnswer', 'hint', 'explanation', 'timerSeconds', 'points'];
     const lHeaders = ['timestamp', 'action', 'teacherId', 'teacherName', 'deckId', 'deckTitle'];
@@ -117,7 +117,7 @@ function doPost(e) {
     const lSheet = getOrCreateSheet(ss, 'ECX_UnlockLogs', lHeaders);
 
     const tRows = (body.teachers || []).map((t) => [
-      t.id || '', t.name || '', t.subject || '', t.passcodeHash || '',
+      t.id || '', t.name || '', t.subject || '', t.passcodeHash || '', Boolean(t.isAdmin),
       t.accentColor || '#f59e0b', t.boardTheme || 'dark', t.defaultLayout || 'split',
       t.canvasBg || 'grid', t.greeting || '', t.updatedAt || new Date().toISOString()
     ]);

@@ -47,6 +47,7 @@ export interface TeacherProfile {
   id: string;
   name: string;
   subject: string;
+  isAdmin?: boolean;
   accentColor: string;
   boardTheme: BoardTheme;
   defaultLayout: BoardLayout;
@@ -63,6 +64,17 @@ export interface TeacherDeck {
 
 export interface UnlockedSession {
   panelToken: string;
+  version?: number;
   teacher: TeacherProfile;
   deck: TeacherDeck;
+}
+
+export interface CloudPhotoItem {
+  id: string;
+  publicId: string | null;
+  url: string;
+  bytes: number;
+  createdAt: string;
+  provider: 'cloudinary' | 'local';
+  inUse: boolean;
 }

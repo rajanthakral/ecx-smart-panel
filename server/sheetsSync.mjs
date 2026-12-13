@@ -45,6 +45,7 @@ export async function pushStoreToGoogleSheet(store, logEvent = null) {
       name: t.name,
       subject: t.subject,
       passcodeHash: t.passcodeHash,
+      isAdmin: Boolean(t.isAdmin),
       accentColor: t.accentColor,
       boardTheme: t.boardTheme,
       defaultLayout: t.defaultLayout,
@@ -150,6 +151,10 @@ export async function restoreStoreFromGoogleSheet(currentStore) {
       name: String(t.name),
       subject: String(t.subject || 'General'),
       passcodeHash: String(t.passcodeHash),
+      isAdmin:
+        t.isAdmin === true ||
+        String(t.isAdmin).toLowerCase() === 'true' ||
+        String(t.id) === 't-prateek',
       accentColor: String(t.accentColor || '#f59e0b'),
       boardTheme: t.boardTheme === 'light' ? 'light' : 'dark',
       defaultLayout: t.defaultLayout || 'split',

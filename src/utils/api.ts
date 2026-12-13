@@ -2,6 +2,7 @@ import {
   BoardLayout,
   BoardTheme,
   CanvasBackground,
+  CloudPhotoItem,
   TeacherDeck,
   TeacherProfile,
   UnlockedSession,
@@ -37,19 +38,15 @@ export async function loginTeacher(
   });
 }
 
-export async function registerTeacher(payload: {
-  name: string;
-  subject: string;
-  passcode: string;
-  accentColor: string;
-  boardTheme: BoardTheme;
-  defaultLayout: BoardLayout;
-  canvasBg: CanvasBackground;
-  greeting: string;
-}): Promise<{ token: string; teacher: TeacherProfile; decks: TeacherDeck[] }> {
-  return apiFetch('/api/teachers/register', {
-    method: 'POST',
-    body: JSON.stringify(payload),
+export async function changeMyPasscode(
+  token: string,
+  oldPasscode: string,
+  newPasscode: string
+): Promise<{ ok: boolean }> {
+  return apiFetch('/api/teachers/change-passcode', {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ oldPasscode, newPasscode }),
   });
 }
 
@@ -61,6 +58,82 @@ export async function updateTeacherProfile(
     method: 'PUT',
     headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify(patch),
+  });
+}
+
+export async function adminAddTeacher(
+  token: string,
+  payload: {
+    name: string;
+    subject: string;
+    passcode: string;
+    accentColor: string;
+    boardTheme: BoardTheme;
+    defaultLayout?: BoardLayout;
+    canvasBg?: CanvasBackground;
+    isAdmin?: boolean;
+  }
+): Promise<{ teacher: TeacherProfile; teachers: TeacherProfile[] }> {
+  return apiFetch('/api/admin/teachers', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminRemoveTeacher(
+  token: string,
+  teacherId: string
+): Promise<{ teachers: TeacherProfile[] }> {
+  return apiFetch(`/api/admin/teachers/${encodeURIComponent(teacherId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function adminResetTeacherPasscode(
+  token: string,
+  teacherId: string,
+  newPasscode: string
+): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/admin/teachers/${encodeURIComponent(teacherId)}/passcode`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ newPasscode }),
+  });
+}
+
+export async function adminListPhotos(token: string): Promise<{
+  items: CloudPhotoItem[];
+  totalBytes: number;
+  storage: CloudStatus['photoStorage'];
+}> {
+  return apiFetch('/api/admin/photos', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function adminDeletePhoto(
+  token: string,
+  payload: { url?: string; publicId?: string | null }
+): Promise<{ ok: boolean }> {
+  return apiFetch('/api/admin/photos/delete', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminCleanupUnusedPhotos(token: string): Promise<{
+  ok: boolean;
+  deletedCount: number;
+  items: CloudPhotoItem[];
+  totalBytes: number;
+  storage: CloudStatus['photoStorage'];
+}> {
+  return apiFetch('/api/admin/photos/cleanup-unused', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
   });
 }
 
@@ -101,6 +174,33 @@ export async function verifyUnlockCode(code: string): Promise<UnlockedSession> {
     method: 'POST',
     body: JSON.stringify({ code }),
   });
+}
+
+export async function pushDeckLiveToPanel(
+  token: string,
+  deckId: string
+): Promise<{ ok: boolean; deckTitle: string }> {
+  return apiFetch('/api/panel/push-live', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ deckId }),
+  });
+}
+
+export async function pollPanelSync(
+  token: string,
+  deckId: string,
+  since: number
+): Promise<{
+  changed: boolean;
+  version: number;
+  teacher?: TeacherProfile;
+  deck?: TeacherDeck | null;
+}> {
+  return apiFetch(
+    `/api/panel/sync?deckId=${encodeURIComponent(deckId)}&since=${since}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
 }
 
 export interface CloudStatus {

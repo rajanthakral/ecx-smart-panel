@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Smartphone,
   KeyRound,
   Plus,
   FileText,
@@ -15,21 +14,34 @@ import {
   BookOpen,
   UserPlus,
   Lock,
+  Radio,
+  Image as ImageIcon,
+  Shield,
+  Users,
+  Camera,
 } from 'lucide-react';
 import {
   BoardLayout,
   BoardTheme,
   CanvasBackground,
+  CloudPhotoItem,
   Question,
   TeacherDeck,
   TeacherProfile,
 } from '../types';
 import {
+  adminAddTeacher,
+  adminCleanupUnusedPhotos,
+  adminDeletePhoto,
+  adminListPhotos,
+  adminRemoveTeacher,
+  adminResetTeacherPasscode,
+  changeMyPasscode,
   deleteTeacherDeck,
   fetchTeachers,
   generateUnlockCode,
   loginTeacher,
-  registerTeacher,
+  pushDeckLiveToPanel,
   saveTeacherDeck,
   updateTeacherProfile,
 } from '../utils/api';
@@ -49,6 +61,12 @@ const ACCENT_OPTIONS = [
   { name: 'Coral Rose', value: '#f43f5e' },
 ];
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
   onGoToSmartPanel,
 }) => {
@@ -58,24 +76,36 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
   const [authError, setAuthError] = useState<string>('');
   const [authBusy, setAuthBusy] = useState<boolean>(false);
 
-  // Register new teacher mode
-  const [registerMode, setRegisterMode] = useState<boolean>(false);
-  const [regName, setRegName] = useState<string>('');
-  const [regSubject, setRegSubject] = useState<string>('');
-  const [regPasscode, setRegPasscode] = useState<string>('');
-  const [regAccent, setRegAccent] = useState<string>('#f59e0b');
-  const [regTheme, setRegTheme] = useState<BoardTheme>('dark');
-
   // Logged-in state
   const [token, setToken] = useState<string>('');
   const [me, setMe] = useState<TeacherProfile | null>(null);
   const [decks, setDecks] = useState<TeacherDeck[]>([]);
-  const [activeTab, setActiveTab] = useState<'decks' | 'interface'>('decks');
+  const [activeTab, setActiveTab] = useState<'decks' | 'interface' | 'admin'>('decks');
 
-  // Editing deck in mobile portal
+  // Editing deck
   const [editingDeckId, setEditingDeckId] = useState<string | null>(null);
   const [pdfModalOpen, setPdfModalOpen] = useState<boolean>(false);
   const [editorModalOpen, setEditorModalOpen] = useState<boolean>(false);
+  const photoUploadInputRef = useRef<HTMLInputElement>(null);
+  const [photoTargetDeckId, setPhotoTargetDeckId] = useState<string>('');
+
+  // Own passcode change
+  const [oldPass, setOldPass] = useState<string>('');
+  const [newPass, setNewPass] = useState<string>('');
+
+  // Admin: Add Teacher
+  const [newTName, setNewTName] = useState<string>('');
+  const [newTSubject, setNewTSubject] = useState<string>('');
+  const [newTPass, setNewTPass] = useState<string>('');
+  const [newTAccent, setNewTAccent] = useState<string>('#38bdf8');
+  const [newTTheme, setNewTTheme] = useState<BoardTheme>('dark');
+  const [newTAdmin, setNewTAdmin] = useState<boolean>(false);
+  const [resetPassMap, setResetPassMap] = useState<Record<string, string>>({});
+
+  // Admin: Cloudinary Photo Manager
+  const [cloudPhotos, setCloudPhotos] = useState<CloudPhotoItem[]>([]);
+  const [photosTotalBytes, setPhotosTotalBytes] = useState<number>(0);
+  const [photosLoading, setPhotosLoading] = useState<boolean>(false);
 
   // Active generated unlock code
   const [unlockInfo, setUnlockInfo] = useState<{
@@ -88,27 +118,50 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
 
   const showToast = (msg: string) => {
     setStatusToast(msg);
-    setTimeout(() => setStatusToast(''), 2800);
+    setTimeout(() => setStatusToast(''), 3000);
   };
 
-  useEffect(() => {
+  const refreshTeachers = useCallback(() => {
     fetchTeachers()
       .then((list) => {
         setTeachers(list);
-        if (list.length > 0) setSelectedTeacherId(list[0].id);
+        if (list.length > 0 && !list.some((t) => t.id === selectedTeacherId)) {
+          setSelectedTeacherId(list[0].id);
+        }
       })
       .catch((err) => setAuthError(err.message));
+  }, [selectedTeacherId]);
+
+  useEffect(() => {
+    refreshTeachers();
+  }, [refreshTeachers]);
+
+  const loadAdminPhotos = useCallback(async (authToken: string) => {
+    setPhotosLoading(true);
+    try {
+      const data = await adminListPhotos(authToken);
+      setCloudPhotos(data.items);
+      setPhotosTotalBytes(data.totalBytes);
+    } catch {
+      // Ignore if unauthorized
+    } finally {
+      setPhotosLoading(false);
+    }
   }, []);
 
-  // Countdown for generated unlock code
+  useEffect(() => {
+    if (activeTab === 'admin' && me?.isAdmin && token) {
+      loadAdminPhotos(token);
+      refreshTeachers();
+    }
+  }, [activeTab, me?.isAdmin, token, loadAdminPhotos, refreshTeachers]);
+
   useEffect(() => {
     if (!unlockInfo) return;
     const tick = () => {
       const rem = Math.max(0, Math.ceil((unlockInfo.expiresAt - Date.now()) / 1000));
       setSecondsLeft(rem);
-      if (rem === 0) {
-        setUnlockInfo(null);
-      }
+      if (rem === 0) setUnlockInfo(null);
     };
     tick();
     const id = window.setInterval(tick, 1000);
@@ -133,45 +186,18 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthBusy(true);
-    setAuthError('');
-    try {
-      const res = await registerTeacher({
-        name: regName,
-        subject: regSubject || 'General',
-        passcode: regPasscode,
-        accentColor: regAccent,
-        boardTheme: regTheme,
-        defaultLayout: 'split',
-        canvasBg: 'grid',
-        greeting: `Welcome to ${regName}'s Class!`,
-      });
-      setToken(res.token);
-      setMe(res.teacher);
-      setDecks(res.decks);
-      setTeachers((prev) => [...prev, res.teacher]);
-      setRegisterMode(false);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Registration failed.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   const handleCreateDeck = async () => {
     if (!token || !me) return;
     const newDeck: TeacherDeck = {
       id: `deck-${Date.now()}`,
-      title: `New Lesson (${decks.length + 1})`,
+      title: `Lesson ${decks.length + 1}`,
       updatedAt: Date.now(),
       questions: [
         {
           id: `q-${Date.now()}`,
           title: 'Question 1',
           subject: me.subject,
-          prompt: 'Edit or upload a PDF to add questions here...',
+          prompt: 'Edit or upload a PDF / photo to add questions here...',
           correctAnswer: '',
           hint: '',
           explanation: '',
@@ -183,21 +209,31 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
     const res = await saveTeacherDeck(token, newDeck);
     setDecks(res.decks);
     setEditingDeckId(res.deck.id);
-    showToast('New lesson deck created!');
+    showToast('Lesson created & synced!');
   };
 
   const handlePersistDeck = async (updatedDeck: TeacherDeck) => {
     if (!token) return;
     const res = await saveTeacherDeck(token, updatedDeck);
     setDecks(res.decks);
-    showToast('Saved to your teacher profile!');
+    showToast('Saved & synced live!');
   };
 
   const handleDeleteDeck = async (deckId: string) => {
     if (!token || decks.length <= 1) return;
     const res = await deleteTeacherDeck(token, deckId);
     setDecks(res.decks);
-    showToast('Deck deleted.');
+    showToast('Lesson deleted & unused photos freed.');
+  };
+
+  const handlePushLive = async (deckId: string) => {
+    if (!token) return;
+    try {
+      const res = await pushDeckLiveToPanel(token, deckId);
+      showToast(`Pushed "${res.deckTitle}" live to Smart Panel!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Push failed');
+    }
   };
 
   const handleGenerateCode = async (deckId: string) => {
@@ -215,16 +251,132 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
     }
   };
 
+  const handleDirectPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !photoTargetDeckId) return;
+    const deck = decks.find((d) => d.id === photoTargetDeckId);
+    if (!deck) return;
+
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const newQ: Question = {
+        id: `q-photo-${Date.now()}`,
+        title: `Photo Question #${deck.questions.length + 1}`,
+        subject: me?.subject || 'Class',
+        prompt: '',
+        imageDataUrl: reader.result,
+        correctAnswer: '',
+        hint: '',
+        explanation: '',
+        timerSeconds: 45,
+        points: 10,
+      };
+      await handlePersistDeck({
+        ...deck,
+        questions: [...deck.questions, newQ],
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSaveInterface = async () => {
     if (!token || !me) return;
     const res = await updateTeacherProfile(token, me);
     setMe(res.teacher);
-    showToast('Your Smart Panel interface is saved!');
+    showToast('Interface saved & synced live!');
+  };
+
+  const handleChangeOwnPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      await changeMyPasscode(token, oldPass, newPass);
+      setOldPass('');
+      setNewPass('');
+      showToast('Your passcode has been updated!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not change passcode');
+    }
+  };
+
+  const handleAdminAddTeacher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      const res = await adminAddTeacher(token, {
+        name: newTName,
+        subject: newTSubject || 'General',
+        passcode: newTPass,
+        accentColor: newTAccent,
+        boardTheme: newTTheme,
+        isAdmin: newTAdmin,
+      });
+      setTeachers(res.teachers);
+      setNewTName('');
+      setNewTSubject('');
+      setNewTPass('');
+      setNewTAdmin(false);
+      showToast(`Added teacher ${res.teacher.name}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to add teacher');
+    }
+  };
+
+  const handleAdminResetPasscode = async (teacherId: string) => {
+    const nextPass = (resetPassMap[teacherId] || '').trim();
+    if (!token || nextPass.length < 4) {
+      showToast('Enter at least 4 characters for new passcode.');
+      return;
+    }
+    try {
+      await adminResetTeacherPasscode(token, teacherId, nextPass);
+      setResetPassMap((prev) => ({ ...prev, [teacherId]: '' }));
+      showToast('Teacher passcode updated!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update passcode');
+    }
+  };
+
+  const handleAdminRemoveTeacher = async (t: TeacherProfile) => {
+    if (!token) return;
+    try {
+      const res = await adminRemoveTeacher(token, t.id);
+      setTeachers(res.teachers);
+      showToast(`Removed ${t.name}.`);
+      loadAdminPhotos(token);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove teacher');
+    }
+  };
+
+  const handleDeleteCloudPhoto = async (item: CloudPhotoItem) => {
+    if (!token) return;
+    try {
+      await adminDeletePhoto(token, { url: item.url, publicId: item.publicId });
+      showToast('Photo deleted from storage!');
+      loadAdminPhotos(token);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete photo');
+    }
+  };
+
+  const handleCleanupUnusedPhotos = async () => {
+    if (!token) return;
+    try {
+      const res = await adminCleanupUnusedPhotos(token);
+      setCloudPhotos(res.items);
+      setPhotosTotalBytes(res.totalBytes);
+      showToast(`Freed ${res.deletedCount} unused photo(s) from Cloudinary!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Cleanup failed');
+    }
   };
 
   const editingDeck = decks.find((d) => d.id === editingDeckId) || decks[0] || null;
 
-  // ==================== LOGIN / REGISTER VIEW ====================
+  // ==================== CLEAN TEACHER SIGN-IN VIEW (NO TEMP HINTS) ====================
   if (!me) {
     return (
       <div className="mobile-portal-shell">
@@ -235,171 +387,68 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
           </div>
           <button type="button" className="btn btn-sm btn-secondary" onClick={onGoToSmartPanel}>
             <Monitor size={15} />
-            <span>Smart Panel View</span>
+            <span>Smart Panel</span>
           </button>
         </div>
 
         <div className="mobile-auth-wrap">
           <div className="mobile-auth-card">
-            <div className="mobile-auth-tabs">
-              <button
-                type="button"
-                className={!registerMode ? 'active' : ''}
-                onClick={() => {
-                  setRegisterMode(false);
-                  setAuthError('');
-                }}
-              >
-                <KeyRound size={15} /> Teacher Sign In
+            <form className="mobile-form" onSubmit={handleLogin}>
+              <h2>Teacher Sign In</h2>
+              <p className="mobile-sub">
+                Select your profile and enter your passcode to manage lessons, upload PDFs, or unlock the Smart Panel.
+              </p>
+
+              <div className="teacher-select-grid">
+                {teachers.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`teacher-pick-card ${selectedTeacherId === t.id ? 'selected' : ''}`}
+                    style={{ '--t-accent': t.accentColor } as React.CSSProperties}
+                    onClick={() => setSelectedTeacherId(t.id)}
+                  >
+                    <span className="teacher-color-dot" style={{ background: t.accentColor }} />
+                    <div className="teacher-pick-info">
+                      <strong>
+                        {t.name} {t.isAdmin ? '• Admin' : ''}
+                      </strong>
+                      <span>{t.subject}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <label className="form-field">
+                <span>Passcode</span>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Enter your passcode"
+                  required
+                />
+              </label>
+
+              {authError && <div className="error-banner">{authError}</div>}
+
+              <button type="submit" className="btn btn-primary btn-lg" disabled={authBusy}>
+                {authBusy ? 'Signing In...' : 'Sign In'}
               </button>
-              <button
-                type="button"
-                className={registerMode ? 'active' : ''}
-                onClick={() => {
-                  setRegisterMode(true);
-                  setAuthError('');
-                }}
-              >
-                <UserPlus size={15} /> New Teacher
-              </button>
-            </div>
-
-            {!registerMode ? (
-              <form className="mobile-form" onSubmit={handleLogin}>
-                <h2>Select Your Teacher Profile</h2>
-                <p className="mobile-sub">
-                  Prepare PDF questions at home, customize your board interface, and generate a one-time unlock code at coaching.
-                </p>
-
-                <div className="teacher-select-grid">
-                  {teachers.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`teacher-pick-card ${selectedTeacherId === t.id ? 'selected' : ''}`}
-                      style={{ '--t-accent': t.accentColor } as React.CSSProperties}
-                      onClick={() => setSelectedTeacherId(t.id)}
-                    >
-                      <span className="teacher-color-dot" style={{ background: t.accentColor }} />
-                      <div className="teacher-pick-info">
-                        <strong>{t.name}</strong>
-                        <span>{t.subject}</span>
-                      </div>
-                      <span className="teacher-theme-pill">{t.boardTheme}</span>
-                    </button>
-                  ))}
-                </div>
-
-                <label className="form-field">
-                  <span>Enter Your Personal Passcode</span>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="Enter passcode..."
-                    required
-                  />
-                </label>
-
-                <div className="demo-passcode-hint">
-                  <Lock size={13} />
-                  <span>Demo passcodes: Aarav Sir = <strong>1234</strong> &bull; Priya Ma&apos;am = <strong>5678</strong></span>
-                </div>
-
-                {authError && <div className="error-banner">{authError}</div>}
-
-                <button type="submit" className="btn btn-primary btn-lg" disabled={authBusy}>
-                  {authBusy ? 'Signing In...' : 'Open My Teacher Workspace'}
-                </button>
-              </form>
-            ) : (
-              <form className="mobile-form" onSubmit={handleRegister}>
-                <h2>Create Your Teacher Interface</h2>
-                <label className="form-field">
-                  <span>Teacher Name</span>
-                  <input
-                    type="text"
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder="e.g. Rohit Sir"
-                    required
-                  />
-                </label>
-                <label className="form-field">
-                  <span>Subject</span>
-                  <input
-                    type="text"
-                    value={regSubject}
-                    onChange={(e) => setRegSubject(e.target.value)}
-                    placeholder="e.g. Biology"
-                  />
-                </label>
-                <label className="form-field">
-                  <span>Personal Passcode (min 4 chars)</span>
-                  <input
-                    type="password"
-                    value={regPasscode}
-                    onChange={(e) => setRegPasscode(e.target.value)}
-                    placeholder="e.g. 2468"
-                    required
-                  />
-                </label>
-                <div className="form-field">
-                  <span>Your Interface Color</span>
-                  <div className="accent-swatch-row">
-                    {ACCENT_OPTIONS.map((c) => (
-                      <button
-                        key={c.value}
-                        type="button"
-                        className={`accent-swatch-btn ${regAccent === c.value ? 'active' : ''}`}
-                        style={{ background: c.value }}
-                        onClick={() => setRegAccent(c.value)}
-                        title={c.name}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <div className="form-field">
-                  <span>Board Theme</span>
-                  <div className="segmented-pills">
-                    <button
-                      type="button"
-                      className={regTheme === 'dark' ? 'active' : ''}
-                      onClick={() => setRegTheme('dark')}
-                    >
-                      Dark Slate
-                    </button>
-                    <button
-                      type="button"
-                      className={regTheme === 'light' ? 'active' : ''}
-                      onClick={() => setRegTheme('light')}
-                    >
-                      Light Whiteboard
-                    </button>
-                  </div>
-                </div>
-
-                {authError && <div className="error-banner">{authError}</div>}
-
-                <button type="submit" className="btn btn-primary btn-lg" disabled={authBusy}>
-                  {authBusy ? 'Creating...' : 'Create Teacher Profile'}
-                </button>
-              </form>
-            )}
+            </form>
           </div>
         </div>
       </div>
     );
   }
 
-  // ==================== LOGGED-IN TEACHER DASHBOARD ====================
+  // ==================== LOGGED-IN TEACHER / ADMIN WORKSPACE ====================
   return (
     <div
       className={`mobile-portal-shell theme-${me.boardTheme}`}
       style={{ '--accent': me.accentColor } as React.CSSProperties}
     >
-      {/* Top Bar styled in this Teacher's Accent */}
       <div className="mobile-top-bar">
         <div className="mobile-brand">
           <img
@@ -409,14 +458,16 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
           />
           <span className="teacher-color-dot" style={{ background: me.accentColor }} />
           <div>
-            <strong>{me.name}</strong>
+            <strong>
+              {me.name} {me.isAdmin ? '(Admin)' : ''}
+            </strong>
             <div className="mobile-brand-sub">{me.subject}</div>
           </div>
         </div>
         <div className="mobile-top-actions">
           <button type="button" className="btn btn-sm btn-secondary" onClick={onGoToSmartPanel}>
             <Monitor size={15} />
-            <span>Go to Panel</span>
+            <span>Panel</span>
           </button>
           <button
             type="button"
@@ -426,6 +477,7 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
               setToken('');
               setUnlockInfo(null);
             }}
+            title="Sign Out"
           >
             <LogOut size={15} />
           </button>
@@ -439,7 +491,6 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
         </div>
       )}
 
-      {/* Active Unique Unlock Code Banner */}
       {unlockInfo && (
         <div className="unlock-code-spotlight">
           <div className="unlock-spotlight-head">
@@ -451,7 +502,7 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
           </div>
           <div className="unlock-spotlight-meta">
             <span>Lesson: <strong>{unlockInfo.deckTitle}</strong></span>
-            <span>Expires in <strong>{secondsLeft}s</strong> &bull; Burns after 1 use</span>
+            <span>Expires in <strong>{secondsLeft}s</strong> &bull; Single-use</span>
           </div>
           <div className="unlock-spotlight-actions">
             <button
@@ -476,33 +527,51 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
         </div>
       )}
 
-      {/* Portal Tabs */}
       <div className="mobile-portal-tabs">
         <button
           type="button"
           className={activeTab === 'decks' ? 'active' : ''}
           onClick={() => setActiveTab('decks')}
         >
-          <BookOpen size={16} />
-          <span>My Lessons ({decks.length})</span>
+          <BookOpen size={15} />
+          <span>Lessons ({decks.length})</span>
         </button>
         <button
           type="button"
           className={activeTab === 'interface' ? 'active' : ''}
           onClick={() => setActiveTab('interface')}
         >
-          <Palette size={16} />
-          <span>My Smart Panel Interface</span>
+          <Palette size={15} />
+          <span>Interface &amp; Passcode</span>
         </button>
+        {me.isAdmin && (
+          <button
+            type="button"
+            className={activeTab === 'admin' ? 'active' : ''}
+            onClick={() => setActiveTab('admin')}
+          >
+            <Shield size={15} />
+            <span>Admin Control</span>
+          </button>
+        )}
       </div>
 
       <div className="mobile-portal-content">
-        {activeTab === 'decks' ? (
+        <input
+          ref={photoUploadInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden-input"
+          onChange={handleDirectPhotoUpload}
+        />
+
+        {/* TAB 1: LESSONS */}
+        {activeTab === 'decks' && (
           <div className="mobile-decks-section">
             <div className="mobile-section-head">
               <div>
-                <h2>Prepared Lesson Decks</h2>
-                <p>Add questions &amp; PDFs from home, then generate a unique code when you reach coaching.</p>
+                <h2>Prepared Lessons</h2>
+                <p>Changes sync live to your unlocked Smart Panel and Google Sheet automatically.</p>
               </div>
               <button type="button" className="btn btn-primary" onClick={handleCreateDeck}>
                 <Plus size={16} />
@@ -522,7 +591,7 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                       <button
                         type="button"
                         className="slice-del-btn"
-                        title="Delete Deck"
+                        title="Delete Lesson & Free Unused Photos"
                         onClick={() => handleDeleteDeck(deck.id)}
                       >
                         <Trash2 size={14} />
@@ -546,12 +615,33 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                       type="button"
                       className="btn btn-sm btn-secondary"
                       onClick={() => {
+                        setPhotoTargetDeckId(deck.id);
+                        photoUploadInputRef.current?.click();
+                      }}
+                      title="Upload or snap a question photo directly from your phone"
+                    >
+                      <Camera size={15} />
+                      <span>Add Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => {
                         setEditingDeckId(deck.id);
                         setEditorModalOpen(true);
                       }}
                     >
                       <Edit3 size={15} />
-                      <span>Edit Questions</span>
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => handlePushLive(deck.id)}
+                      title="Send this lesson immediately to the already-unlocked Smart Panel"
+                    >
+                      <Radio size={15} />
+                      <span>Push Live</span>
                     </button>
                     <button
                       type="button"
@@ -559,126 +649,351 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                       onClick={() => handleGenerateCode(deck.id)}
                     >
                       <KeyRound size={15} />
-                      <span>Generate Unlock Code</span>
+                      <span>Unlock Code</span>
                     </button>
                   </div>
                 </div>
               ))}
             </div>
           </div>
-        ) : (
-          <div className="mobile-interface-card">
-            <h2>Customize Your Smart Panel Look</h2>
-            <p className="mobile-sub">
-              Whenever <strong>{me.name}</strong> unlocks the coaching Smart Panel, the board automatically switches to these colors, theme, and layout.
-            </p>
+        )}
 
-            <div className="form-grid">
-              <label className="form-field">
-                <span>Display Name</span>
-                <input
-                  type="text"
-                  value={me.name}
-                  onChange={(e) => setMe({ ...me, name: e.target.value })}
-                />
-              </label>
+        {/* TAB 2: INTERFACE & PASSCODE */}
+        {activeTab === 'interface' && (
+          <div className="mobile-stack-cards">
+            <div className="mobile-interface-card">
+              <h2>My Smart Panel Interface</h2>
+              <div className="form-grid">
+                <label className="form-field">
+                  <span>Display Name</span>
+                  <input
+                    type="text"
+                    value={me.name}
+                    onChange={(e) => setMe({ ...me, name: e.target.value })}
+                  />
+                </label>
 
-              <label className="form-field">
-                <span>Subject</span>
-                <input
-                  type="text"
-                  value={me.subject}
-                  onChange={(e) => setMe({ ...me, subject: e.target.value })}
-                />
-              </label>
+                <label className="form-field">
+                  <span>Subject</span>
+                  <input
+                    type="text"
+                    value={me.subject}
+                    onChange={(e) => setMe({ ...me, subject: e.target.value })}
+                  />
+                </label>
 
-              <label className="form-field full-width">
-                <span>Classroom Greeting Banner</span>
-                <input
-                  type="text"
-                  value={me.greeting}
-                  onChange={(e) => setMe({ ...me, greeting: e.target.value })}
-                />
-              </label>
+                <label className="form-field full-width">
+                  <span>Classroom Greeting</span>
+                  <input
+                    type="text"
+                    value={me.greeting}
+                    onChange={(e) => setMe({ ...me, greeting: e.target.value })}
+                  />
+                </label>
+              </div>
+
+              <div className="form-field">
+                <span>Accent Color</span>
+                <div className="accent-swatch-row">
+                  {ACCENT_OPTIONS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      className={`accent-swatch-btn ${me.accentColor === c.value ? 'active' : ''}`}
+                      style={{ background: c.value }}
+                      onClick={() => setMe({ ...me, accentColor: c.value })}
+                      title={c.name}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="form-grid">
+                <div className="form-field">
+                  <span>Board Theme</span>
+                  <div className="segmented-pills">
+                    <button
+                      type="button"
+                      className={me.boardTheme === 'dark' ? 'active' : ''}
+                      onClick={() => setMe({ ...me, boardTheme: 'dark' })}
+                    >
+                      Dark
+                    </button>
+                    <button
+                      type="button"
+                      className={me.boardTheme === 'light' ? 'active' : ''}
+                      onClick={() => setMe({ ...me, boardTheme: 'light' })}
+                    >
+                      Light
+                    </button>
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <span>Default View</span>
+                  <select
+                    value={me.defaultLayout}
+                    onChange={(e) =>
+                      setMe({ ...me, defaultLayout: e.target.value as BoardLayout })
+                    }
+                  >
+                    <option value="split">Split Solve</option>
+                    <option value="annotate">Draw Over Q</option>
+                    <option value="question">Focus Q</option>
+                    <option value="whiteboard">Whiteboard</option>
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <span>Whiteboard Pattern</span>
+                  <select
+                    value={me.canvasBg}
+                    onChange={(e) =>
+                      setMe({ ...me, canvasBg: e.target.value as CanvasBackground })
+                    }
+                  >
+                    <option value="grid">Math Grid</option>
+                    <option value="dots">Dot Grid</option>
+                    <option value="ruled">Ruled Lines</option>
+                    <option value="blank">Blank</option>
+                  </select>
+                </div>
+              </div>
+
+              <button type="button" className="btn btn-primary" onClick={handleSaveInterface}>
+                <Check size={16} />
+                <span>Save &amp; Sync Interface</span>
+              </button>
             </div>
 
-            <div className="form-field">
-              <span>Accent Color</span>
-              <div className="accent-swatch-row">
-                {ACCENT_OPTIONS.map((c) => (
-                  <button
-                    key={c.value}
-                    type="button"
-                    className={`accent-swatch-btn ${me.accentColor === c.value ? 'active' : ''}`}
-                    style={{ background: c.value }}
-                    onClick={() => setMe({ ...me, accentColor: c.value })}
-                    title={c.name}
+            <form className="mobile-interface-card" onSubmit={handleChangeOwnPasscode}>
+              <h3>
+                <Lock size={16} /> Change My Passcode
+              </h3>
+              <div className="form-grid">
+                <label className="form-field">
+                  <span>Current Passcode</span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={oldPass}
+                    onChange={(e) => setOldPass(e.target.value)}
+                    required
                   />
+                </label>
+                <label className="form-field">
+                  <span>New Passcode (min 4 chars)</span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={newPass}
+                    onChange={(e) => setNewPass(e.target.value)}
+                    required
+                  />
+                </label>
+              </div>
+              <button type="submit" className="btn btn-secondary">
+                Update My Passcode
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* TAB 3: ADMIN POWER (PRATEEK SIR) */}
+        {activeTab === 'admin' && me.isAdmin && (
+          <div className="mobile-stack-cards">
+            {/* Add Teacher */}
+            <form className="mobile-interface-card" onSubmit={handleAdminAddTeacher}>
+              <div className="card-head-flex">
+                <h3>
+                  <UserPlus size={17} /> Add New Teacher
+                </h3>
+              </div>
+              <div className="form-grid">
+                <label className="form-field">
+                  <span>Teacher Name</span>
+                  <input
+                    type="text"
+                    value={newTName}
+                    onChange={(e) => setNewTName(e.target.value)}
+                    placeholder="e.g. Rohit Sir"
+                    required
+                  />
+                </label>
+                <label className="form-field">
+                  <span>Subject</span>
+                  <input
+                    type="text"
+                    value={newTSubject}
+                    onChange={(e) => setNewTSubject(e.target.value)}
+                    placeholder="e.g. Chemistry"
+                  />
+                </label>
+                <label className="form-field">
+                  <span>Passcode (min 4 chars)</span>
+                  <input
+                    type="text"
+                    value={newTPass}
+                    onChange={(e) => setNewTPass(e.target.value)}
+                    placeholder="e.g. 1122"
+                    required
+                  />
+                </label>
+                <label className="form-field">
+                  <span>Theme</span>
+                  <select
+                    value={newTTheme}
+                    onChange={(e) => setNewTTheme(e.target.value as BoardTheme)}
+                  >
+                    <option value="dark">Dark Navy</option>
+                    <option value="light">Light Board</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="form-field">
+                <span>Interface Color</span>
+                <div className="accent-swatch-row">
+                  {ACCENT_OPTIONS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      className={`accent-swatch-btn ${newTAccent === c.value ? 'active' : ''}`}
+                      style={{ background: c.value }}
+                      onClick={() => setNewTAccent(c.value)}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={newTAdmin}
+                  onChange={(e) => setNewTAdmin(e.target.checked)}
+                />
+                <span>Grant Admin privileges</span>
+              </label>
+
+              <button type="submit" className="btn btn-primary">
+                <Plus size={16} />
+                <span>Add Teacher</span>
+              </button>
+            </form>
+
+            {/* Manage Teachers: Passcode Reset & Remove */}
+            <div className="mobile-interface-card">
+              <h3>
+                <Users size={17} /> Manage Teachers ({teachers.length})
+              </h3>
+              <div className="admin-teacher-list">
+                {teachers.map((t) => (
+                  <div key={t.id} className="admin-teacher-row">
+                    <div className="admin-teacher-info">
+                      <span className="teacher-color-dot" style={{ background: t.accentColor }} />
+                      <div>
+                        <strong>
+                          {t.name} {t.isAdmin ? '(Admin)' : ''}
+                        </strong>
+                        <div className="setting-desc">{t.subject}</div>
+                      </div>
+                    </div>
+
+                    <div className="admin-teacher-actions">
+                      <input
+                        type="text"
+                        placeholder="New pass"
+                        value={resetPassMap[t.id] || ''}
+                        onChange={(e) =>
+                          setResetPassMap((prev) => ({ ...prev, [t.id]: e.target.value }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => handleAdminResetPasscode(t.id)}
+                      >
+                        Set Pass
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        disabled={t.id === me.id}
+                        title={t.id === me.id ? 'Cannot remove active admin' : 'Remove teacher'}
+                        onClick={() => handleAdminRemoveTeacher(t)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>
 
-            <div className="form-grid">
-              <div className="form-field">
-                <span>Board Theme</span>
-                <div className="segmented-pills">
+            {/* Cloudinary Photo Storage Manager */}
+            <div className="mobile-interface-card">
+              <div className="card-head-flex">
+                <div>
+                  <h3>
+                    <ImageIcon size={17} /> Online Photo Storage ({cloudPhotos.length} files &bull;{' '}
+                    {formatBytes(photosTotalBytes)})
+                  </h3>
+                  <p className="mobile-sub">
+                    Delete unused or old photos from Cloudinary to keep your free storage clean.
+                  </p>
+                </div>
+                <div className="admin-photo-top-btns">
                   <button
                     type="button"
-                    className={me.boardTheme === 'dark' ? 'active' : ''}
-                    onClick={() => setMe({ ...me, boardTheme: 'dark' })}
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => loadAdminPhotos(token)}
                   >
-                    Dark Slate
+                    <RefreshCw size={14} />
                   </button>
                   <button
                     type="button"
-                    className={me.boardTheme === 'light' ? 'active' : ''}
-                    onClick={() => setMe({ ...me, boardTheme: 'light' })}
+                    className="btn btn-sm btn-danger"
+                    disabled={!cloudPhotos.some((p) => !p.inUse)}
+                    onClick={handleCleanupUnusedPhotos}
                   >
-                    Light Board
+                    <Trash2 size={14} />
+                    <span>Delete Unused</span>
                   </button>
                 </div>
               </div>
 
-              <div className="form-field">
-                <span>Default View</span>
-                <select
-                  value={me.defaultLayout}
-                  onChange={(e) =>
-                    setMe({ ...me, defaultLayout: e.target.value as BoardLayout })
-                  }
-                >
-                  <option value="split">Split Solve</option>
-                  <option value="annotate">Draw Over Q</option>
-                  <option value="question">Focus Q</option>
-                  <option value="whiteboard">Whiteboard Only</option>
-                </select>
-              </div>
-
-              <div className="form-field">
-                <span>Default Whiteboard Pattern</span>
-                <select
-                  value={me.canvasBg}
-                  onChange={(e) =>
-                    setMe({ ...me, canvasBg: e.target.value as CanvasBackground })
-                  }
-                >
-                  <option value="grid">Math Grid</option>
-                  <option value="dots">Dot Grid</option>
-                  <option value="ruled">Ruled Lines</option>
-                  <option value="blank">Blank</option>
-                </select>
-              </div>
+              {photosLoading ? (
+                <div className="setting-desc">Loading photos from storage...</div>
+              ) : cloudPhotos.length === 0 ? (
+                <div className="setting-desc">No uploaded photos in storage right now.</div>
+              ) : (
+                <div className="admin-photos-grid">
+                  {cloudPhotos.map((item) => (
+                    <div key={item.id} className="admin-photo-card">
+                      <img src={item.url} alt={item.id} />
+                      <div className="admin-photo-meta">
+                        <span className={item.inUse ? 'status-ok' : 'status-pending'}>
+                          {item.inUse ? 'In Use' : 'Unused'}
+                        </span>
+                        <span>{formatBytes(item.bytes)}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => handleDeleteCloudPhoto(item)}
+                      >
+                        <Trash2 size={13} />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-
-            <button type="button" className="btn btn-primary btn-lg" onClick={handleSaveInterface}>
-              <Check size={18} />
-              <span>Save My Custom Interface</span>
-            </button>
           </div>
         )}
       </div>
 
-      {/* Reuse PDF Studio & Master Editor directly inside Teacher Mobile Portal! */}
       {editingDeck && (
         <>
           <PdfStudioModal
@@ -687,23 +1002,21 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
             existingCount={editingDeck.questions.length}
             currentQuestion={editingDeck.questions[0] || null}
             onAddQuestion={(newQ) => {
-              const updated: TeacherDeck = {
+              handlePersistDeck({
                 ...editingDeck,
                 questions: [...editingDeck.questions, newQ],
-              };
-              handlePersistDeck(updated);
+              });
             }}
             onAddMultipleQuestions={(newQs) => {
-              const updated: TeacherDeck = {
+              handlePersistDeck({
                 ...editingDeck,
                 questions: [...editingDeck.questions, ...newQs],
-              };
-              handlePersistDeck(updated);
+              });
             }}
             onAttachImageToCurrent={(target, dataUrl) => {
               const first = editingDeck.questions[0];
               if (!first) return;
-              const updated: TeacherDeck = {
+              handlePersistDeck({
                 ...editingDeck,
                 questions: editingDeck.questions.map((q, idx) =>
                   idx === 0
@@ -712,8 +1025,7 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                       : { ...q, solutionImageDataUrl: dataUrl }
                     : q
                 ),
-              };
-              handlePersistDeck(updated);
+              });
             }}
           />
 

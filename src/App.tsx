@@ -643,16 +643,14 @@ export function App() {
       {/* Main Smart Panel Header */}
       <header className="top-bar">
         <div className="top-left">
-          <div className="brand-pill" onClick={() => setEditorModalOpen(true)} title="Click to edit deck">
+          <div className="brand-pill" onClick={() => setEditorModalOpen(true)} title="Empirical ConceptX — Click to edit lesson">
             <img
               src={settings.boardTheme === 'dark' ? '/ecx-logo-dark.png' : '/ecx-logo.png'}
               alt="Empirical ConceptX ECX"
               className="ecx-header-logo"
             />
-            <div className="brand-text">
-              <span className="brand-name">Empirical ConceptX</span>
-              <span className="deck-sub">{deckTitle}</span>
-            </div>
+            <span className="brand-sep" />
+            <span className="deck-sub">{deckTitle}</span>
           </div>
 
           <div className="q-nav-group">

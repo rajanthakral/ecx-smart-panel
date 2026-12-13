@@ -33,6 +33,7 @@ import {
   adminAddTeacher,
   adminCleanupUnusedPhotos,
   adminDeletePhoto,
+  adminDeletePhotosBatch,
   adminListPhotos,
   adminRemoveTeacher,
   adminResetTeacherPasscode,
@@ -106,6 +107,9 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
   const [cloudPhotos, setCloudPhotos] = useState<CloudPhotoItem[]>([]);
   const [photosTotalBytes, setPhotosTotalBytes] = useState<number>(0);
   const [photosLoading, setPhotosLoading] = useState<boolean>(false);
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState<boolean>(false);
+  const [photoBusy, setPhotoBusy] = useState<boolean>(false);
 
   // Active generated unlock code
   const [unlockInfo, setUnlockInfo] = useState<{
@@ -364,13 +368,69 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
 
   const handleCleanupUnusedPhotos = async () => {
     if (!token) return;
+    setPhotoBusy(true);
     try {
       const res = await adminCleanupUnusedPhotos(token);
       setCloudPhotos(res.items);
       setPhotosTotalBytes(res.totalBytes);
+      setSelectedPhotoIds([]);
       showToast(`Freed ${res.deletedCount} unused photo(s) from Cloudinary!`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cleanup failed');
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const togglePhotoSelection = (id: string) => {
+    setConfirmDeleteAll(false);
+    setSelectedPhotoIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllPhotos = () => {
+    setConfirmDeleteAll(false);
+    if (selectedPhotoIds.length === cloudPhotos.length) {
+      setSelectedPhotoIds([]);
+    } else {
+      setSelectedPhotoIds(cloudPhotos.map((p) => p.id));
+    }
+  };
+
+  const handleDeleteSelectedPhotos = async () => {
+    if (!token || selectedPhotoIds.length === 0) return;
+    setPhotoBusy(true);
+    try {
+      const selectedItems = cloudPhotos
+        .filter((p) => selectedPhotoIds.includes(p.id))
+        .map((p) => ({ url: p.url, publicId: p.publicId }));
+      const res = await adminDeletePhotosBatch(token, { items: selectedItems });
+      setCloudPhotos(res.items);
+      setPhotosTotalBytes(res.totalBytes);
+      setSelectedPhotoIds([]);
+      showToast(`Deleted ${res.deletedCount} selected photo(s)!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Batch delete failed');
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleDeleteAllPhotos = async () => {
+    if (!token || cloudPhotos.length === 0) return;
+    setPhotoBusy(true);
+    try {
+      const res = await adminDeletePhotosBatch(token, { deleteAll: true });
+      setCloudPhotos(res.items);
+      setPhotosTotalBytes(res.totalBytes);
+      setSelectedPhotoIds([]);
+      setConfirmDeleteAll(false);
+      showToast(`Deleted all ${res.deletedCount} photo(s) from storage!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Delete all failed');
+    } finally {
+      setPhotoBusy(false);
     }
   };
 
@@ -939,26 +999,86 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                     {formatBytes(photosTotalBytes)})
                   </h3>
                   <p className="mobile-sub">
-                    Delete unused or old photos from Cloudinary to keep your free storage clean.
+                    Tap photos to select multiple, clean unused images, or clear all storage.
                   </p>
                 </div>
                 <div className="admin-photo-top-btns">
                   <button
                     type="button"
                     className="btn btn-sm btn-secondary"
-                    onClick={() => loadAdminPhotos(token)}
+                    disabled={photoBusy}
+                    onClick={() => {
+                      setConfirmDeleteAll(false);
+                      loadAdminPhotos(token);
+                    }}
+                    title="Refresh photo list"
                   >
                     <RefreshCw size={14} />
                   </button>
+
+                  {cloudPhotos.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      disabled={photoBusy}
+                      onClick={handleToggleSelectAllPhotos}
+                    >
+                      {selectedPhotoIds.length === cloudPhotos.length ? 'Unselect All' : 'Select All'}
+                    </button>
+                  )}
+
+                  {selectedPhotoIds.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      disabled={photoBusy}
+                      onClick={handleDeleteSelectedPhotos}
+                    >
+                      <Trash2 size={14} />
+                      <span>Delete Selected ({selectedPhotoIds.length})</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    className="btn btn-sm btn-danger"
-                    disabled={!cloudPhotos.some((p) => !p.inUse)}
+                    className="btn btn-sm btn-secondary"
+                    disabled={photoBusy || !cloudPhotos.some((p) => !p.inUse)}
                     onClick={handleCleanupUnusedPhotos}
                   >
-                    <Trash2 size={14} />
                     <span>Delete Unused</span>
                   </button>
+
+                  {cloudPhotos.length > 0 &&
+                    (!confirmDeleteAll ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        disabled={photoBusy}
+                        onClick={() => setConfirmDeleteAll(true)}
+                      >
+                        <Trash2 size={14} />
+                        <span>Delete All</span>
+                      </button>
+                    ) : (
+                      <div className="confirm-delete-all-group">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={photoBusy}
+                          onClick={handleDeleteAllPhotos}
+                        >
+                          Confirm Delete All ({cloudPhotos.length})?
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          disabled={photoBusy}
+                          onClick={() => setConfirmDeleteAll(false)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ))}
                 </div>
               </div>
 
@@ -968,25 +1088,44 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                 <div className="setting-desc">No uploaded photos in storage right now.</div>
               ) : (
                 <div className="admin-photos-grid">
-                  {cloudPhotos.map((item) => (
-                    <div key={item.id} className="admin-photo-card">
-                      <img src={item.url} alt={item.id} />
-                      <div className="admin-photo-meta">
-                        <span className={item.inUse ? 'status-ok' : 'status-pending'}>
-                          {item.inUse ? 'In Use' : 'Unused'}
-                        </span>
-                        <span>{formatBytes(item.bytes)}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        onClick={() => handleDeleteCloudPhoto(item)}
+                  {cloudPhotos.map((item) => {
+                    const isSelected = selectedPhotoIds.includes(item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`admin-photo-card ${isSelected ? 'selected' : ''}`}
+                        onClick={() => togglePhotoSelection(item.id)}
                       >
-                        <Trash2 size={13} />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  ))}
+                        <div className="admin-photo-select-row">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {}}
+                            aria-label={`Select ${item.id}`}
+                          />
+                          <span className={item.inUse ? 'status-ok' : 'status-pending'}>
+                            {item.inUse ? 'In Use' : 'Unused'}
+                          </span>
+                        </div>
+                        <img src={item.url} alt={item.id} />
+                        <div className="admin-photo-meta">
+                          <span>{formatBytes(item.bytes)}</span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            disabled={photoBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteCloudPhoto(item);
+                            }}
+                          >
+                            <Trash2 size={13} />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

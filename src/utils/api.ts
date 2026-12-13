@@ -137,6 +137,26 @@ export async function adminCleanupUnusedPhotos(token: string): Promise<{
   });
 }
 
+export async function adminDeletePhotosBatch(
+  token: string,
+  payload: {
+    items?: Array<{ url?: string; publicId?: string | null }>;
+    deleteAll?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  deletedCount: number;
+  items: CloudPhotoItem[];
+  totalBytes: number;
+  storage: CloudStatus['photoStorage'];
+}> {
+  return apiFetch('/api/admin/photos/delete-batch', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function saveTeacherDeck(
   token: string,
   deck: TeacherDeck

@@ -640,6 +640,55 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, deletedCount, ...refreshed });
     }
 
+    // Batch delete selected photos OR all photos (Admin only)
+    if (pathname === '/api/admin/photos/delete-batch' && method === 'POST') {
+      const admin = getAuthTeacher(req);
+      if (!admin || !publicTeacher(admin).isAdmin) {
+        return sendJson(res, 403, { error: 'Admin access required.' });
+      }
+      const body = await readJsonBody(req);
+      let targets = Array.isArray(body.items) ? body.items : [];
+      if (body.deleteAll) {
+        const listed = await listCloudImages(UPLOADS_DIR, getAllReferencedImageUrls());
+        targets = listed.items.map((it) => ({ url: it.url, publicId: it.publicId }));
+      }
+
+      const deletedUrls = new Set();
+      let deletedCount = 0;
+      for (const item of targets) {
+        const resDel = await deleteCloudImage(
+          { url: item.url, publicId: item.publicId },
+          UPLOADS_DIR
+        );
+        if (resDel.ok) {
+          deletedCount++;
+          if (item.url) deletedUrls.add(item.url);
+        }
+      }
+
+      if (deletedUrls.size > 0) {
+        let changed = false;
+        for (const deckList of Object.values(store.decks || {})) {
+          for (const deck of deckList || []) {
+            for (const q of deck.questions || []) {
+              if (q.imageDataUrl && deletedUrls.has(q.imageDataUrl)) {
+                delete q.imageDataUrl;
+                changed = true;
+              }
+              if (q.solutionImageDataUrl && deletedUrls.has(q.solutionImageDataUrl)) {
+                delete q.solutionImageDataUrl;
+                changed = true;
+              }
+            }
+          }
+        }
+        if (changed) saveStore();
+      }
+
+      const refreshed = await listCloudImages(UPLOADS_DIR, getAllReferencedImageUrls());
+      return sendJson(res, 200, { ok: true, deletedCount, ...refreshed });
+    }
+
     // 5. Save / Update a Deck (auto-uploads new images & auto-cleans removed ones + broadcasts live!)
     if (pathname === '/api/decks/save' && method === 'POST') {
       const teacher = getAuthTeacher(req);

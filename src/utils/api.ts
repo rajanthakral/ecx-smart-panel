@@ -157,10 +157,19 @@ export async function adminDeletePhotosBatch(
   });
 }
 
+export async function fetchMyWorkspace(token: string): Promise<{
+  teacher: TeacherProfile;
+  decks: TeacherDeck[];
+}> {
+  return apiFetch('/api/teachers/me', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
 export async function saveTeacherDeck(
   token: string,
   deck: TeacherDeck
-): Promise<{ deck: TeacherDeck; decks: TeacherDeck[] }> {
+): Promise<{ version?: number; deck: TeacherDeck; decks: TeacherDeck[] }> {
   return apiFetch('/api/decks/save', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },

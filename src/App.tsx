@@ -29,6 +29,7 @@ import {
   Lock,
   CloudUpload,
   UserCheck,
+  Trash2,
 } from 'lucide-react';
 import {
   BoardLayout,
@@ -394,40 +395,99 @@ export function App() {
     setRemainingSeconds(currentQuestion.timerSeconds);
   };
 
+  const deckTitleRef = useRef<string>(deckTitle);
+  const questionsRef = useRef<Question[]>(questions);
+  deckTitleRef.current = deckTitle;
+  questionsRef.current = questions;
+  const activeDeckIdRef = useRef<string>(activeDeckId);
+  activeDeckIdRef.current = activeDeckId;
+  const panelTokenRef = useRef<string>(panelToken);
+  panelTokenRef.current = panelToken;
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = useRef<number>(0);
+
+  const persistActiveDeck = useCallback(
+    (nextTitle: string, nextQuestions: Question[], successLabel = 'Saved & synced!') => {
+      const token = panelTokenRef.current;
+      const deckId = activeDeckIdRef.current;
+      if (!token || !deckId || nextQuestions.length === 0) return;
+
+      pendingSavesRef.current += 1;
+      saveQueueRef.current = saveQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const res = await saveTeacherDeck(token, {
+              id: deckId,
+              title: nextTitle,
+              updatedAt: Date.now(),
+              questions: nextQuestions,
+            });
+            if (typeof res.version === 'number') {
+              syncVersionRef.current = Math.max(syncVersionRef.current, res.version);
+            }
+            setSyncNotice(successLabel);
+            setTimeout(() => setSyncNotice(''), 2200);
+          } catch {
+            setSyncNotice('Could not sync');
+            setTimeout(() => setSyncNotice(''), 2500);
+          } finally {
+            pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+          }
+        });
+    },
+    []
+  );
+
   const handleAddPdfQuestion = (newQ: Question, jumpToIt = false) => {
-    setQuestions((prev) => {
-      const next = [...prev, newQ];
-      if (jumpToIt) {
-        setTimeout(() => setCurrentIndex(next.length - 1), 0);
-      }
-      return next;
-    });
+    const next = [...questionsRef.current, newQ];
+    questionsRef.current = next;
+    setQuestions(next);
+    if (jumpToIt) {
+      setTimeout(() => setCurrentIndex(next.length - 1), 0);
+    }
+    persistActiveDeck(deckTitleRef.current, next, 'Question added & synced!');
   };
 
   const handleAddMultiplePdfQuestions = (newQs: Question[]) => {
     if (newQs.length === 0) return;
-    setQuestions((prev) => {
-      const startNewIdx = prev.length;
-      setTimeout(() => setCurrentIndex(startNewIdx), 0);
-      return [...prev, ...newQs];
-    });
+    const startNewIdx = questionsRef.current.length;
+    const next = [...questionsRef.current, ...newQs];
+    questionsRef.current = next;
+    setQuestions(next);
+    setTimeout(() => setCurrentIndex(startNewIdx), 0);
+    persistActiveDeck(deckTitleRef.current, next, `${newQs.length} questions synced!`);
   };
 
   const handleAttachImageToCurrent = (target: 'question' | 'solution', dataUrl: string) => {
-    setQuestions((prev) =>
-      prev.map((q, idx) =>
-        idx === currentIndex
-          ? target === 'question'
-            ? { ...q, imageDataUrl: dataUrl }
-            : { ...q, solutionImageDataUrl: dataUrl }
-          : q
-      )
+    const next = questionsRef.current.map((q, idx) =>
+      idx === currentIndex
+        ? target === 'question'
+          ? { ...q, imageDataUrl: dataUrl }
+          : { ...q, solutionImageDataUrl: dataUrl }
+        : q
     );
+    questionsRef.current = next;
+    setQuestions(next);
+    persistActiveDeck(deckTitleRef.current, next, 'Image attached & synced!');
+  };
+
+  const handleDeleteCurrentQuestion = () => {
+    if (questionsRef.current.length <= 1) return;
+    const removeIdx = Math.min(currentIndex, questionsRef.current.length - 1);
+    const next = questionsRef.current.filter((_, idx) => idx !== removeIdx);
+    questionsRef.current = next;
+    setQuestions(next);
+    setCurrentIndex(Math.min(removeIdx, next.length - 1));
+    persistActiveDeck(deckTitleRef.current, next, 'Question deleted & synced!');
   };
 
   const handleResetDemo = () => {
+    deckTitleRef.current = DEFAULT_DECK_TITLE;
+    questionsRef.current = DEFAULT_QUESTIONS;
     setDeckTitle(DEFAULT_DECK_TITLE);
     setQuestions(DEFAULT_QUESTIONS);
+    persistActiveDeck(DEFAULT_DECK_TITLE, DEFAULT_QUESTIONS, 'Demo restored & synced!');
     setAttempts({});
     setScore(0);
     setCurrentIndex(0);
@@ -505,6 +565,8 @@ export function App() {
             version?: number;
             deck?: TeacherDeck;
           };
+          if (data.version && data.version <= syncVersionRef.current) return;
+          if (pendingSavesRef.current > 0 && data.deck?.id === activeDeckId) return;
           if (data.version) syncVersionRef.current = data.version;
           if (data.deck && data.deck.id === activeDeckId) {
             applyRemoteDeck(data.deck, false);
@@ -553,6 +615,7 @@ export function App() {
 
     const pollId = window.setInterval(async () => {
       try {
+        if (pendingSavesRef.current > 0) return;
         const res = await pollPanelSync(panelToken, activeDeckId, syncVersionRef.current);
         if (res.changed) {
           syncVersionRef.current = res.version;
@@ -582,20 +645,7 @@ export function App() {
   };
 
   const handleSyncDeckBack = async () => {
-    if (!panelToken || !activeTeacher) return;
-    try {
-      await saveTeacherDeck(panelToken, {
-        id: activeDeckId,
-        title: deckTitle,
-        updatedAt: Date.now(),
-        questions,
-      });
-      setSyncNotice('Saved to Teacher Profile!');
-      setTimeout(() => setSyncNotice(''), 2500);
-    } catch {
-      setSyncNotice('Could not sync');
-      setTimeout(() => setSyncNotice(''), 2500);
-    }
+    persistActiveDeck(deckTitleRef.current, questionsRef.current, 'Saved to Teacher Profile!');
   };
 
   if (viewMode === 'mobile') {
@@ -928,6 +978,20 @@ export function App() {
                   <span className="q-badge-pts">
                     <Award size={13} /> {currentQuestion.points} pts
                   </span>
+                  <button
+                    type="button"
+                    className="q-delete-btn"
+                    onClick={handleDeleteCurrentQuestion}
+                    disabled={questions.length <= 1}
+                    title={
+                      questions.length <= 1
+                        ? 'At least 1 question must remain'
+                        : 'Delete this question permanently'
+                    }
+                  >
+                    <Trash2 size={13} />
+                    <span>Delete Q</span>
+                  </button>
                 </div>
                 <h1 className="q-title">{currentQuestion.title}</h1>
               </div>
@@ -1251,15 +1315,21 @@ export function App() {
         isOpen={editorModalOpen}
         onClose={() => setEditorModalOpen(false)}
         deckTitle={deckTitle}
-        onChangeDeckTitle={setDeckTitle}
+        onChangeDeckTitle={(nextTitle) => {
+          deckTitleRef.current = nextTitle;
+          setDeckTitle(nextTitle);
+          persistActiveDeck(nextTitle, questionsRef.current, 'Title saved & synced!');
+        }}
         questions={questions}
         activeIndex={currentIndex}
         onSelectQuestionIndex={(idx) => goToQuestion(idx)}
         onUpdateQuestions={(next) => {
+          questionsRef.current = next;
           setQuestions(next);
           if (currentIndex >= next.length) {
             setCurrentIndex(Math.max(0, next.length - 1));
           }
+          persistActiveDeck(deckTitleRef.current, next, 'Changes synced!');
         }}
         onOpenPdfStudio={() => {
           setEditorModalOpen(false);

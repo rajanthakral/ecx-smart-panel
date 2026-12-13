@@ -39,6 +39,7 @@ import {
   adminResetTeacherPasscode,
   changeMyPasscode,
   deleteTeacherDeck,
+  fetchMyWorkspace,
   fetchTeachers,
   generateUnlockCode,
   loginTeacher,
@@ -52,6 +53,8 @@ import { QuestionEditorModal } from './QuestionEditorModal';
 interface MobileTeacherPortalProps {
   onGoToSmartPanel: () => void;
 }
+
+const MOBILE_TOKEN_KEY = 'ecx_mobile_token';
 
 const ACCENT_OPTIONS = [
   { name: 'ECX Amber-Orange', value: '#f59e0b' },
@@ -78,10 +81,23 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
   const [authBusy, setAuthBusy] = useState<boolean>(false);
 
   // Logged-in state
-  const [token, setToken] = useState<string>('');
+  const [token, setToken] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem(MOBILE_TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [me, setMe] = useState<TeacherProfile | null>(null);
   const [decks, setDecks] = useState<TeacherDeck[]>([]);
   const [activeTab, setActiveTab] = useState<'decks' | 'interface' | 'admin'>('decks');
+
+  const decksRef = useRef<TeacherDeck[]>(decks);
+  decksRef.current = decks;
+  const tokenRef = useRef<string>(token);
+  tokenRef.current = token;
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = useRef<number>(0);
 
   // Editing deck
   const [editingDeckId, setEditingDeckId] = useState<string | null>(null);
@@ -140,6 +156,61 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
     refreshTeachers();
   }, [refreshTeachers]);
 
+  // Restore signed-in session across page refresh
+  useEffect(() => {
+    if (!token || me) return;
+    let cancelled = false;
+    fetchMyWorkspace(token)
+      .then((res) => {
+        if (cancelled) return;
+        setMe(res.teacher);
+        setDecks(res.decks);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        try {
+          sessionStorage.removeItem(MOBILE_TOKEN_KEY);
+        } catch {
+          // Ignore storage error
+        }
+        setToken('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, me]);
+
+  // Sync live updates made on Smart Panel back into Phone Portal
+  useEffect(() => {
+    if (!token || !me) return;
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+      es.addEventListener('deck_updated', (ev) => {
+        if (pendingSavesRef.current > 0) return;
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as { deck?: TeacherDeck };
+          if (!data.deck) return;
+          setDecks((prev) => {
+            const exists = prev.some((d) => d.id === data.deck!.id);
+            const next = exists
+              ? prev.map((d) => (d.id === data.deck!.id ? data.deck! : d))
+              : [...prev, data.deck!];
+            decksRef.current = next;
+            return next;
+          });
+        } catch {
+          // Ignore malformed event
+        }
+      });
+    } catch {
+      // Ignore if SSE unsupported
+    }
+    return () => {
+      es?.close();
+    };
+  }, [token, me]);
+
   const loadAdminPhotos = useCallback(async (authToken: string) => {
     setPhotosLoading(true);
     try {
@@ -179,6 +250,11 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
     setAuthError('');
     try {
       const res = await loginTeacher(selectedTeacherId, passcode);
+      try {
+        sessionStorage.setItem(MOBILE_TOKEN_KEY, res.token);
+      } catch {
+        // Ignore storage error
+      }
       setToken(res.token);
       setMe(res.teacher);
       setDecks(res.decks);
@@ -217,10 +293,40 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
   };
 
   const handlePersistDeck = async (updatedDeck: TeacherDeck) => {
-    if (!token) return;
-    const res = await saveTeacherDeck(token, updatedDeck);
-    setDecks(res.decks);
-    showToast('Saved & synced live!');
+    const authToken = tokenRef.current;
+    if (!authToken) return;
+    const optimistic = decksRef.current.map((d) => (d.id === updatedDeck.id ? updatedDeck : d));
+    decksRef.current = optimistic;
+    setDecks(optimistic);
+
+    pendingSavesRef.current += 1;
+    saveQueueRef.current = saveQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const res = await saveTeacherDeck(authToken, updatedDeck);
+          if (pendingSavesRef.current <= 1) {
+            decksRef.current = res.decks;
+            setDecks(res.decks);
+          }
+          showToast('Saved & synced live!');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Save failed');
+        } finally {
+          pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+        }
+      });
+    await saveQueueRef.current;
+  };
+
+  const updateDeckAndPersist = (
+    deckId: string,
+    updater: (latestDeck: TeacherDeck) => TeacherDeck
+  ) => {
+    const current = decksRef.current.find((d) => d.id === deckId);
+    if (!current) return;
+    const nextDeck = updater(current);
+    void handlePersistDeck(nextDeck);
   };
 
   const handleDeleteDeck = async (deckId: string) => {
@@ -277,10 +383,10 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
         timerSeconds: 45,
         points: 10,
       };
-      await handlePersistDeck({
-        ...deck,
-        questions: [...deck.questions, newQ],
-      });
+      updateDeckAndPersist(photoTargetDeckId, (latest) => ({
+        ...latest,
+        questions: [...latest.questions, newQ],
+      }));
     };
     reader.readAsDataURL(file);
   };
@@ -533,6 +639,11 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
             type="button"
             className="btn btn-sm btn-secondary"
             onClick={() => {
+              try {
+                sessionStorage.removeItem(MOBILE_TOKEN_KEY);
+              } catch {
+                // Ignore storage error
+              }
               setMe(null);
               setToken('');
               setUnlockInfo(null);
@@ -1141,29 +1252,30 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
             existingCount={editingDeck.questions.length}
             currentQuestion={editingDeck.questions[0] || null}
             onAddQuestion={(newQ) => {
-              handlePersistDeck({
-                ...editingDeck,
-                questions: [...editingDeck.questions, newQ],
-              });
+              updateDeckAndPersist(editingDeck.id, (latest) => ({
+                ...latest,
+                questions: [...latest.questions, newQ],
+              }));
             }}
             onAddMultipleQuestions={(newQs) => {
-              handlePersistDeck({
-                ...editingDeck,
-                questions: [...editingDeck.questions, ...newQs],
-              });
+              updateDeckAndPersist(editingDeck.id, (latest) => ({
+                ...latest,
+                questions: [...latest.questions, ...newQs],
+              }));
             }}
             onAttachImageToCurrent={(target, dataUrl) => {
-              const first = editingDeck.questions[0];
-              if (!first) return;
-              handlePersistDeck({
-                ...editingDeck,
-                questions: editingDeck.questions.map((q, idx) =>
-                  idx === 0
-                    ? target === 'question'
-                      ? { ...q, imageDataUrl: dataUrl }
-                      : { ...q, solutionImageDataUrl: dataUrl }
-                    : q
-                ),
+              updateDeckAndPersist(editingDeck.id, (latest) => {
+                if (!latest.questions[0]) return latest;
+                return {
+                  ...latest,
+                  questions: latest.questions.map((q, idx) =>
+                    idx === 0
+                      ? target === 'question'
+                        ? { ...q, imageDataUrl: dataUrl }
+                        : { ...q, solutionImageDataUrl: dataUrl }
+                      : q
+                  ),
+                };
               });
             }}
           />
@@ -1173,13 +1285,13 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
             onClose={() => setEditorModalOpen(false)}
             deckTitle={editingDeck.title}
             onChangeDeckTitle={(title) => {
-              handlePersistDeck({ ...editingDeck, title });
+              updateDeckAndPersist(editingDeck.id, (latest) => ({ ...latest, title }));
             }}
             questions={editingDeck.questions}
             activeIndex={0}
             onSelectQuestionIndex={() => {}}
             onUpdateQuestions={(nextQs: Question[]) => {
-              handlePersistDeck({ ...editingDeck, questions: nextQs });
+              updateDeckAndPersist(editingDeck.id, (latest) => ({ ...latest, questions: nextQs }));
             }}
             onOpenPdfStudio={() => {
               setEditorModalOpen(false);

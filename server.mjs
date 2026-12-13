@@ -414,6 +414,16 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // 2b. Restore current teacher workspace from auth token
+    if (pathname === '/api/teachers/me' && method === 'GET') {
+      const teacher = requireTeacher(req, res);
+      if (!teacher) return;
+      return sendJson(res, 200, {
+        teacher: publicTeacher(teacher),
+        decks: store.decks[teacher.id] || [],
+      });
+    }
+
     // 3. Change own passcode (any authenticated teacher)
     if (pathname === '/api/teachers/change-passcode' && method === 'PUT') {
       const teacher = getAuthTeacher(req);
@@ -723,8 +733,8 @@ const server = http.createServer(async (req, res) => {
         deckTitle: savedDeck.title,
       });
       cleanupOrphanedUrls(oldUrls).catch(() => {});
-      bumpTeacherSync(teacher.id, 'deck_updated', { deck: savedDeck });
-      return sendJson(res, 200, { deck: savedDeck, decks: list });
+      const version = bumpTeacherSync(teacher.id, 'deck_updated', { deck: savedDeck });
+      return sendJson(res, 200, { version, deck: savedDeck, decks: list });
     }
 
     // 6. Delete a Deck (and free its orphaned Cloudinary photos)

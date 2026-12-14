@@ -30,6 +30,7 @@ import {
   CloudUpload,
   UserCheck,
   Trash2,
+  FileDown,
 } from 'lucide-react';
 import {
   BoardLayout,
@@ -54,6 +55,9 @@ import {
 } from './utils/sound';
 import { PressureTimer } from './components/PressureTimer';
 import { WhiteboardCanvas } from './components/WhiteboardCanvas';
+import { MathText } from './components/MathText';
+import { createWhiteboardStore } from './utils/whiteboardStore';
+import { exportClassNotesPdf } from './utils/notesPdfExport';
 import { PdfStudioModal } from './components/PdfStudioModal';
 import { QuestionEditorModal } from './components/QuestionEditorModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -154,6 +158,8 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [clearBoardSignal, setClearBoardSignal] = useState<number>(0);
   const [showAnswerBurst, setShowAnswerBurst] = useState<'correct' | 'wrong' | null>(null);
+  const [exportingNotes, setExportingNotes] = useState<boolean>(false);
+  const boardStoreRef = useRef(createWhiteboardStore());
 
   const prevQuestionIdRef = useRef<string>(currentQuestion.id);
 
@@ -648,6 +654,28 @@ export function App() {
     persistActiveDeck(deckTitleRef.current, questionsRef.current, 'Saved to Teacher Profile!');
   };
 
+  const handleExportNotesPdf = async () => {
+    if (!activeTeacher || exportingNotes) return;
+    setExportingNotes(true);
+    try {
+      await exportClassNotesPdf({
+        deckTitle: deckTitleRef.current,
+        teacherName: activeTeacher.name,
+        questions: questionsRef.current,
+        theme: settings.boardTheme,
+        background: settings.canvasBg,
+        store: boardStoreRef.current,
+      });
+      setSyncNotice('Class Notes PDF exported!');
+      setTimeout(() => setSyncNotice(''), 2500);
+    } catch {
+      setSyncNotice('Could not export PDF');
+      setTimeout(() => setSyncNotice(''), 2500);
+    } finally {
+      setExportingNotes(false);
+    }
+  };
+
   if (viewMode === 'mobile') {
     return <MobileTeacherPortal onGoToSmartPanel={() => switchViewMode('panel')} />;
   }
@@ -905,6 +933,17 @@ export function App() {
           <button
             type="button"
             className="override-btn"
+            disabled={exportingNotes}
+            onClick={handleExportNotesPdf}
+            title="Download all questions & your board derivation pages as a single Class Notes PDF"
+          >
+            <FileDown size={14} />
+            <span>{exportingNotes ? 'Exporting...' : 'Notes PDF'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="override-btn"
             onClick={() =>
               updateSettings({
                 boardTheme: settings.boardTheme === 'dark' ? 'light' : 'dark',
@@ -993,12 +1032,16 @@ export function App() {
                     <span>Delete Q</span>
                   </button>
                 </div>
-                <h1 className="q-title">{currentQuestion.title}</h1>
+                <h1 className="q-title">
+                  <MathText text={currentQuestion.title} />
+                </h1>
               </div>
 
               <div className="question-body-scroll">
                 {currentQuestion.prompt && (
-                  <div className="q-prompt-text">{currentQuestion.prompt}</div>
+                  <div className="q-prompt-text">
+                    <MathText text={currentQuestion.prompt} />
+                  </div>
                 )}
 
                 {currentQuestion.imageDataUrl && (
@@ -1048,7 +1091,7 @@ export function App() {
                   <div className="hint-callout">
                     <Lightbulb size={18} />
                     <div>
-                      <strong>Hint:</strong> {currentQuestion.hint}
+                      <strong>Hint:</strong> <MathText text={currentQuestion.hint} />
                     </div>
                   </div>
                 )}
@@ -1076,7 +1119,9 @@ export function App() {
                             <XCircle size={24} />
                             <span>
                               Answer:{' '}
-                              <strong>{currentQuestion.correctAnswer || 'See solution'}</strong>
+                              <strong>
+                                <MathText text={currentQuestion.correctAnswer || 'See solution'} />
+                              </strong>
                             </span>
                           </>
                         ) : (
@@ -1084,7 +1129,11 @@ export function App() {
                             <CheckCircle2 size={24} />
                             <span>
                               Final Answer:{' '}
-                              <strong>{currentQuestion.correctAnswer || 'See explanation below'}</strong>
+                              <strong>
+                                <MathText
+                                  text={currentQuestion.correctAnswer || 'See explanation below'}
+                                />
+                              </strong>
                             </span>
                           </>
                         )}
@@ -1096,7 +1145,8 @@ export function App() {
 
                     {currentQuestion.explanation && (
                       <div className="result-explanation">
-                        <strong>Explanation:</strong> {currentQuestion.explanation}
+                        <strong>Explanation:</strong>{' '}
+                        <MathText text={currentQuestion.explanation} />
                       </div>
                     )}
 
@@ -1143,6 +1193,7 @@ export function App() {
                     onChangeBackground={(bg) => updateSettings({ canvasBg: bg })}
                     transparent
                     clearSignal={clearBoardSignal}
+                    boardStore={boardStoreRef.current}
                   />
                 </div>
               )}
@@ -1271,6 +1322,7 @@ export function App() {
               background={settings.canvasBg}
               onChangeBackground={(bg) => updateSettings({ canvasBg: bg })}
               clearSignal={clearBoardSignal}
+              boardStore={boardStoreRef.current}
             />
           </section>
         )}

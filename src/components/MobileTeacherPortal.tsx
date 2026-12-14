@@ -19,6 +19,7 @@ import {
   Shield,
   Users,
   Camera,
+  Sparkles,
 } from 'lucide-react';
 import {
   BoardLayout,
@@ -49,6 +50,7 @@ import {
 } from '../utils/api';
 import { PdfStudioModal } from './PdfStudioModal';
 import { QuestionEditorModal } from './QuestionEditorModal';
+import { processCapturedImage } from '../utils/imageScanFilter';
 
 interface MobileTeacherPortalProps {
   onGoToSmartPanel: () => void;
@@ -103,6 +105,7 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
   const [editingDeckId, setEditingDeckId] = useState<string | null>(null);
   const [pdfModalOpen, setPdfModalOpen] = useState<boolean>(false);
   const [editorModalOpen, setEditorModalOpen] = useState<boolean>(false);
+  const [bookScanClean, setBookScanClean] = useState<boolean>(true);
   const photoUploadInputRef = useRef<HTMLInputElement>(null);
   const [photoTargetDeckId, setPhotoTargetDeckId] = useState<string>('');
 
@@ -371,12 +374,15 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
     const reader = new FileReader();
     reader.onload = async () => {
       if (typeof reader.result !== 'string') return;
+      const cleanedDataUrl = await processCapturedImage(reader.result, {
+        cleanScan: bookScanClean,
+      });
       const newQ: Question = {
         id: `q-photo-${Date.now()}`,
         title: `Photo Question #${deck.questions.length + 1}`,
         subject: me?.subject || 'Class',
         prompt: '',
-        imageDataUrl: reader.result,
+        imageDataUrl: cleanedDataUrl,
         correctAnswer: '',
         hint: '',
         explanation: '',
@@ -744,10 +750,21 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                 <h2>Prepared Lessons</h2>
                 <p>Changes sync live to your unlocked Smart Panel and Google Sheet automatically.</p>
               </div>
-              <button type="button" className="btn btn-primary" onClick={handleCreateDeck}>
-                <Plus size={16} />
-                <span>New Lesson</span>
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${bookScanClean ? 'btn-accent' : 'btn-secondary'}`}
+                  onClick={() => setBookScanClean((v) => !v)}
+                  title="Auto-whitens gray paper shadows and sharpens book ink on camera photo uploads"
+                >
+                  <Sparkles size={14} />
+                  <span>Book Scan: {bookScanClean ? 'ON' : 'OFF'}</span>
+                </button>
+                <button type="button" className="btn btn-primary" onClick={handleCreateDeck}>
+                  <Plus size={16} />
+                  <span>New Lesson</span>
+                </button>
+              </div>
             </div>
 
             <div className="mobile-decks-grid">

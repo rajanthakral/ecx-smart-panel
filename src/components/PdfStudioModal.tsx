@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Question } from '../types';
 import { createSampleWorksheetPdf } from '../utils/samplePdf';
+import { processCapturedImage } from '../utils/imageScanFilter';
 import {
   cropAndTrimCanvas,
   SlicedQuestion,
@@ -221,6 +222,33 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
     const cssH = parseFloat(canvas.style.height) || canvas.clientHeight;
     setCropRect({ x: 0, y: 0, w: cssW, h: cssH });
     setSnipDataUrl(canvas.toDataURL('image/png'));
+  };
+
+  const handleSnipHalfColumn = (side: 'left' | 'right') => {
+    const canvas = pageCanvasRef.current;
+    if (!canvas) return;
+    const cssW = parseFloat(canvas.style.width) || canvas.clientWidth;
+    const cssH = parseFloat(canvas.style.height) || canvas.clientHeight;
+    if (!cssW || !cssH) return;
+    const splitX = cssW * splitRatio;
+    const rect: CropRect =
+      side === 'left'
+        ? { x: 0, y: 0, w: splitX, h: cssH }
+        : { x: splitX, y: 0, w: cssW - splitX, h: cssH };
+    const dataUrl = extractSnipFromRect(rect);
+    if (dataUrl) {
+      setCropRect(rect);
+      setSnipDataUrl(dataUrl);
+      setMobilePaneTab('queue');
+      flash(`Captured ${side === 'left' ? 'Left' : 'Right'} column!`);
+    }
+  };
+
+  const handleCleanSnipPreview = async () => {
+    if (!snipDataUrl) return;
+    const cleaned = await processCapturedImage(snipDataUrl, { cleanScan: true });
+    setSnipDataUrl(cleaned);
+    flash('Applied Book Scan Clean filter!');
   };
 
   const getRelCoords = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -512,16 +540,36 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                     </div>
 
                     {columns === 2 && (
-                      <label className="col-split-slider" title="Adjust center column split line">
-                        <span>Split {Math.round(splitRatio * 100)}%</span>
-                        <input
-                          type="range"
-                          min={35}
-                          max={65}
-                          value={Math.round(splitRatio * 100)}
-                          onChange={(e) => setSplitRatio(Number(e.target.value) / 100)}
-                        />
-                      </label>
+                      <>
+                        <label className="col-split-slider" title="Adjust center column split line">
+                          <span>Split {Math.round(splitRatio * 100)}%</span>
+                          <input
+                            type="range"
+                            min={35}
+                            max={65}
+                            value={Math.round(splitRatio * 100)}
+                            onChange={(e) => setSplitRatio(Number(e.target.value) / 100)}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          disabled={isLoading}
+                          onClick={() => handleSnipHalfColumn('left')}
+                          title="Quickly extract the Left Column of this 2-column book page"
+                        >
+                          <span>Snip L</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          disabled={isLoading}
+                          onClick={() => handleSnipHalfColumn('right')}
+                          title="Quickly extract the Right Column of this 2-column book page"
+                        >
+                          <span>Snip R</span>
+                        </button>
+                      </>
                     )}
                   </div>
 
@@ -757,6 +805,17 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               {snipDataUrl ? (
                 <div className="snip-preview-box">
                   <img src={snipDataUrl} alt="Snipped PDF region" />
+                  <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={handleCleanSnipPreview}
+                      title="Whiten yellow/gray scanned background and sharpen ink"
+                    >
+                      <Sparkles size={14} />
+                      <span>Book Scan Clean</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="snip-placeholder">

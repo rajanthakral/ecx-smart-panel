@@ -67,6 +67,7 @@ export interface UnlockedSession {
   version?: number;
   teacher: TeacherProfile;
   deck: TeacherDeck;
+  remote?: RemotePanelState | null;
 }
 
 export interface CloudPhotoItem {
@@ -77,4 +78,27 @@ export interface CloudPhotoItem {
   createdAt: string;
   provider: 'cloudinary' | 'local';
   inUse: boolean;
+}
+
+export type RemoteCommandType =
+  | 'jump'
+  | 'prev'
+  | 'next'
+  | 'timer_toggle'
+  | 'timer_reset'
+  | 'timer_add'
+  | 'reveal_answer'
+  | 'lock_panel';
+
+export interface RemotePanelState {
+  deckId: string;
+  deckTitle: string;
+  questionIndex: number;
+  totalQuestions: number;
+  timerRunning: boolean;
+  isChecked: boolean;
+  panelUnlocked?: boolean;
+  commandSeq: number;
+  command: RemoteCommandType | null;
+  updatedAt: number;
 }

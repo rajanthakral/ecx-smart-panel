@@ -3,6 +3,8 @@ import {
   BoardTheme,
   CanvasBackground,
   CloudPhotoItem,
+  RemoteCommandType,
+  RemotePanelState,
   TeacherDeck,
   TeacherProfile,
   UnlockedSession,
@@ -31,7 +33,12 @@ export async function fetchTeachers(): Promise<TeacherProfile[]> {
 export async function loginTeacher(
   teacherId: string,
   passcode: string
-): Promise<{ token: string; teacher: TeacherProfile; decks: TeacherDeck[] }> {
+): Promise<{
+  token: string;
+  teacher: TeacherProfile;
+  decks: TeacherDeck[];
+  remote?: RemotePanelState | null;
+}> {
   return apiFetch('/api/teachers/login', {
     method: 'POST',
     body: JSON.stringify({ teacherId, passcode }),
@@ -160,6 +167,7 @@ export async function adminDeletePhotosBatch(
 export async function fetchMyWorkspace(token: string): Promise<{
   teacher: TeacherProfile;
   decks: TeacherDeck[];
+  remote?: RemotePanelState | null;
 }> {
   return apiFetch('/api/teachers/me', {
     headers: { Authorization: `Bearer ${token}` },
@@ -216,6 +224,40 @@ export async function pushDeckLiveToPanel(
   });
 }
 
+export async function sendRemotePanelCommand(
+  token: string,
+  payload: {
+    action: RemoteCommandType;
+    deckId?: string;
+    questionIndex?: number;
+  }
+): Promise<{ ok: boolean; version: number; remote: RemotePanelState; deck: TeacherDeck }> {
+  return apiFetch('/api/panel/remote', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function reportSmartPanelState(
+  token: string,
+  state: {
+    deckId: string;
+    deckTitle: string;
+    questionIndex: number;
+    totalQuestions: number;
+    timerRunning: boolean;
+    isChecked: boolean;
+    panelUnlocked: boolean;
+  }
+): Promise<{ ok: boolean }> {
+  return apiFetch('/api/panel/report-state', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(state),
+  });
+}
+
 export async function pollPanelSync(
   token: string,
   deckId: string,
@@ -225,6 +267,7 @@ export async function pollPanelSync(
   version: number;
   teacher?: TeacherProfile;
   deck?: TeacherDeck | null;
+  remote?: RemotePanelState | null;
 }> {
   return apiFetch(
     `/api/panel/sync?deckId=${encodeURIComponent(deckId)}&since=${since}`,

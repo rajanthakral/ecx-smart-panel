@@ -125,6 +125,7 @@ const pendingCodes = new Map(); // code -> { teacherId, deckId, expiresAt }
 const failedAttempts = new Map(); // ip -> { count, blockedUntil }
 const sseClients = new Map(); // teacherId -> Set<ServerResponse>
 const teacherSyncVersions = new Map(); // teacherId -> number
+const teacherPanelState = new Map(); // teacherId -> live panel & remote control state
 
 function bumpTeacherSync(teacherId, eventType, payload = {}) {
   const version = Date.now();
@@ -320,6 +321,7 @@ const server = http.createServer(async (req, res) => {
         version: currentVersion,
         teacher: publicTeacher(teacher),
         deck,
+        remote: teacherPanelState.get(teacher.id) || null,
         allDecks: decks.map((d) => ({ id: d.id, title: d.title, count: d.questions.length })),
       });
     }
@@ -333,8 +335,110 @@ const server = http.createServer(async (req, res) => {
       const deck = decks.find((d) => d.id === body.deckId) || decks[0];
       if (!deck) return sendJson(res, 404, { error: 'Lesson deck not found.' });
 
-      bumpTeacherSync(teacher.id, 'force_deck', { deck });
-      return sendJson(res, 200, { ok: true, deckTitle: deck.title });
+      const qIdx = Math.max(
+        0,
+        Math.min(deck.questions.length - 1, Number(body.questionIndex) || 0)
+      );
+      const prevState = teacherPanelState.get(teacher.id);
+      const nextState = {
+        deckId: deck.id,
+        deckTitle: deck.title,
+        questionIndex: qIdx,
+        totalQuestions: deck.questions.length,
+        timerRunning: false,
+        isChecked: false,
+        panelUnlocked: prevState?.panelUnlocked ?? true,
+        commandSeq: Date.now(),
+        command: 'jump',
+        updatedAt: Date.now(),
+      };
+      teacherPanelState.set(teacher.id, nextState);
+
+      bumpTeacherSync(teacher.id, 'force_deck', { deck, remote: nextState });
+      return sendJson(res, 200, { ok: true, deckTitle: deck.title, remote: nextState });
+    }
+
+    // Office / Phone Remote Control -> Classroom Smart Panel
+    if (pathname === '/api/panel/remote' && method === 'POST') {
+      const teacher = getAuthTeacher(req);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
+      const body = await readJsonBody(req);
+      const action = String(body.action || 'jump');
+      const decks = store.decks[teacher.id] || [];
+      const prevState = teacherPanelState.get(teacher.id);
+      const targetDeckId = body.deckId || prevState?.deckId || decks[0]?.id;
+      const deck = decks.find((d) => d.id === targetDeckId) || decks[0];
+      if (!deck) return sendJson(res, 404, { error: 'Lesson deck not found.' });
+
+      const total = Math.max(1, deck.questions.length);
+      let nextIdx =
+        prevState && prevState.deckId === deck.id ? Number(prevState.questionIndex) || 0 : 0;
+
+      if (action === 'prev') {
+        nextIdx = Math.max(0, nextIdx - 1);
+      } else if (action === 'next') {
+        nextIdx = Math.min(total - 1, nextIdx + 1);
+      } else if (action === 'jump') {
+        nextIdx = Math.max(0, Math.min(total - 1, Number(body.questionIndex) || 0));
+      }
+
+      const nextState = {
+        deckId: deck.id,
+        deckTitle: deck.title,
+        questionIndex: nextIdx,
+        totalQuestions: total,
+        timerRunning: prevState?.timerRunning ?? false,
+        isChecked: prevState?.isChecked ?? false,
+        panelUnlocked: action === 'lock_panel' ? false : (prevState?.panelUnlocked ?? true),
+        commandSeq: (prevState?.commandSeq || 0) + 1,
+        command: action,
+        updatedAt: Date.now(),
+      };
+      teacherPanelState.set(teacher.id, nextState);
+
+      const version = bumpTeacherSync(teacher.id, 'remote_command', {
+        remote: nextState,
+        deck,
+      });
+      return sendJson(res, 200, { ok: true, version, remote: nextState, deck });
+    }
+
+    // Unlocked Smart Panel reports current slide / timer status back to Teacher Mobile Portal
+    if (pathname === '/api/panel/report-state' && method === 'POST') {
+      const teacher = getAuthTeacher(req);
+      if (!teacher) return sendJson(res, 401, { error: 'Unauthorized' });
+      const body = await readJsonBody(req);
+      const prevState = teacherPanelState.get(teacher.id);
+      const decks = store.decks[teacher.id] || [];
+      const deck = decks.find((d) => d.id === body.deckId) || decks[0];
+
+      const nextState = {
+        deckId: String(body.deckId || prevState?.deckId || deck?.id || ''),
+        deckTitle: String(body.deckTitle || deck?.title || prevState?.deckTitle || ''),
+        questionIndex: Math.max(0, Number(body.questionIndex) || 0),
+        totalQuestions: Math.max(1, Number(body.totalQuestions) || deck?.questions.length || 1),
+        timerRunning: Boolean(body.timerRunning),
+        isChecked: Boolean(body.isChecked),
+        panelUnlocked: body.panelUnlocked !== false,
+        commandSeq: prevState?.commandSeq || 0,
+        command: prevState?.command || null,
+        updatedAt: Date.now(),
+      };
+      teacherPanelState.set(teacher.id, nextState);
+
+      // Push lightweight panel_state SSE directly without bumping syncVersion so panel doesn't re-pull itself
+      const clients = sseClients.get(teacher.id);
+      if (clients && clients.size > 0) {
+        const msg = `event: panel_state\ndata: ${JSON.stringify({ remote: nextState })}\n\n`;
+        for (const clientRes of clients) {
+          try {
+            clientRes.write(msg);
+          } catch {
+            clients.delete(clientRes);
+          }
+        }
+      }
+      return sendJson(res, 200, { ok: true, remote: nextState });
     }
 
     // Cloud & Storage status
@@ -411,6 +515,7 @@ const server = http.createServer(async (req, res) => {
         token,
         teacher: publicTeacher(teacher),
         decks: store.decks[teacher.id] || [],
+        remote: teacherPanelState.get(teacher.id) || null,
       });
     }
 
@@ -421,6 +526,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         teacher: publicTeacher(teacher),
         decks: store.decks[teacher.id] || [],
+        remote: teacherPanelState.get(teacher.id) || null,
       });
     }
 
@@ -839,6 +945,31 @@ const server = http.createServer(async (req, res) => {
       const panelToken = crypto.randomBytes(24).toString('hex');
       activeTokens.set(panelToken, teacher.id);
 
+      const initialRemote = {
+        deckId: deck.id,
+        deckTitle: deck.title,
+        questionIndex: 0,
+        totalQuestions: deck.questions.length,
+        timerRunning: false,
+        isChecked: false,
+        panelUnlocked: true,
+        commandSeq: teacherPanelState.get(teacher.id)?.commandSeq || 0,
+        command: null,
+        updatedAt: Date.now(),
+      };
+      teacherPanelState.set(teacher.id, initialRemote);
+      const clients = sseClients.get(teacher.id);
+      if (clients && clients.size > 0) {
+        const msg = `event: panel_state\ndata: ${JSON.stringify({ remote: initialRemote })}\n\n`;
+        for (const clientRes of clients) {
+          try {
+            clientRes.write(msg);
+          } catch {
+            clients.delete(clientRes);
+          }
+        }
+      }
+
       pushStoreToGoogleSheet(store, {
         action: 'UNLOCK_PANEL',
         teacherId: teacher.id,
@@ -852,6 +983,7 @@ const server = http.createServer(async (req, res) => {
         version: teacherSyncVersions.get(teacher.id) || Date.now(),
         teacher: publicTeacher(teacher),
         deck,
+        remote: initialRemote,
         allDecks: decks.map((d) => ({ id: d.id, title: d.title, count: d.questions.length })),
       });
     }

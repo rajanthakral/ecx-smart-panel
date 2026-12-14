@@ -36,6 +36,7 @@ import {
   BoardLayout,
   Question,
   QuestionAttempt,
+  RemotePanelState,
   SessionSettings,
   TeacherDeck,
   TeacherProfile,
@@ -46,7 +47,7 @@ import {
   DEFAULT_QUESTIONS,
   DEFAULT_SETTINGS,
 } from './data/defaultDeck';
-import { pollPanelSync, saveTeacherDeck } from './utils/api';
+import { pollPanelSync, reportSmartPanelState, saveTeacherDeck } from './utils/api';
 import {
   playCorrectChime,
   playTickSound,
@@ -521,6 +522,7 @@ export function App() {
     setActiveTeacher(session.teacher);
     setActiveDeckId(session.deck.id);
     syncVersionRef.current = session.version || Date.now();
+    lastRemoteSeqRef.current = session.remote?.commandSeq || 0;
     setDeckTitle(session.deck.title);
     const qs = session.deck.questions.length > 0 ? session.deck.questions : DEFAULT_QUESTIONS;
     setQuestions(qs);
@@ -536,6 +538,95 @@ export function App() {
     }));
     loadQuestionState(qs[0], false);
   };
+
+  const lastRemoteSeqRef = useRef<number>(0);
+  const remoteHandlerRef = useRef<
+    (remote: RemotePanelState, remoteDeck?: TeacherDeck | null) => void
+  >(() => {});
+
+  remoteHandlerRef.current = (remote: RemotePanelState, remoteDeck?: TeacherDeck | null) => {
+    if (!remote || !remote.commandSeq || remote.commandSeq <= lastRemoteSeqRef.current) return;
+    lastRemoteSeqRef.current = remote.commandSeq;
+
+    if (remoteDeck && remoteDeck.id !== activeDeckIdRef.current && remoteDeck.questions.length > 0) {
+      setActiveDeckId(remoteDeck.id);
+      setDeckTitle(remoteDeck.title);
+      setQuestions(remoteDeck.questions);
+      questionsRef.current = remoteDeck.questions;
+      const clamped = Math.max(0, Math.min(remoteDeck.questions.length - 1, remote.questionIndex));
+      setCurrentIndex(clamped);
+      setClearBoardSignal((s) => s + 1);
+      loadQuestionState(remoteDeck.questions[clamped], false);
+      setSyncNotice(`Office Remote: ${remoteDeck.title} (Q${clamped + 1})`);
+      setTimeout(() => setSyncNotice(''), 2400);
+      return;
+    }
+
+    switch (remote.command) {
+      case 'prev':
+      case 'next':
+      case 'jump': {
+        const clamped = Math.max(
+          0,
+          Math.min(questionsRef.current.length - 1, Number(remote.questionIndex) || 0)
+        );
+        if (clamped !== currentIndex) {
+          goToQuestion(clamped);
+        }
+        setSyncNotice(`Office Remote: Question ${clamped + 1}`);
+        setTimeout(() => setSyncNotice(''), 2000);
+        break;
+      }
+      case 'timer_toggle':
+        if (isTimeUp) {
+          handleResetTimer();
+          setTimerRunning(true);
+        } else {
+          setTimerRunning((r) => !r);
+        }
+        break;
+      case 'timer_reset':
+        handleResetTimer();
+        break;
+      case 'timer_add':
+        handleAdjustTimer(15);
+        break;
+      case 'reveal_answer':
+        handleCheckAnswer();
+        break;
+      case 'lock_panel':
+        handleLockPanel();
+        break;
+      default:
+        break;
+    }
+  };
+
+  // Report Smart Panel state back to Teacher's Mobile / Office Remote Portal
+  useEffect(() => {
+    if (!panelToken || !activeTeacher) return;
+    const t = window.setTimeout(() => {
+      reportSmartPanelState(panelToken, {
+        deckId: activeDeckId,
+        deckTitle,
+        questionIndex: currentIndex,
+        totalQuestions: questions.length,
+        timerRunning,
+        isChecked,
+        panelUnlocked: true,
+      }).catch(() => {});
+    }, 120);
+    return () => window.clearTimeout(t);
+  }, [
+    panelToken,
+    activeTeacher,
+    activeDeckId,
+    deckTitle,
+    currentIndex,
+    questions.length,
+    timerRunning,
+    isChecked,
+  ]);
 
   // Real-Time Live Sync (SSE + 3s poll fallback) between Phone Mobile Portal and Unlocked Smart Panel
   const applyRemoteDeck = useCallback(
@@ -586,10 +677,29 @@ export function App() {
           const data = JSON.parse((ev as MessageEvent).data) as {
             version?: number;
             deck?: TeacherDeck;
+            remote?: RemotePanelState;
           };
           if (data.version) syncVersionRef.current = data.version;
+          if (data.remote?.commandSeq) {
+            lastRemoteSeqRef.current = Math.max(lastRemoteSeqRef.current, data.remote.commandSeq);
+          }
           if (data.deck) {
             applyRemoteDeck(data.deck, true);
+          }
+        } catch {
+          // Ignore malformed event
+        }
+      });
+      es.addEventListener('remote_command', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            version?: number;
+            remote?: RemotePanelState;
+            deck?: TeacherDeck;
+          };
+          if (data.version) syncVersionRef.current = data.version;
+          if (data.remote) {
+            remoteHandlerRef.current(data.remote, data.deck);
           }
         } catch {
           // Ignore malformed event
@@ -626,7 +736,11 @@ export function App() {
         if (res.changed) {
           syncVersionRef.current = res.version;
           if (res.teacher) setActiveTeacher(res.teacher);
-          if (res.deck) applyRemoteDeck(res.deck, res.deck.id !== activeDeckId);
+          if (res.remote && res.remote.commandSeq > lastRemoteSeqRef.current) {
+            remoteHandlerRef.current(res.remote, res.deck);
+          } else if (res.deck) {
+            applyRemoteDeck(res.deck, res.deck.id !== activeDeckId);
+          }
         }
       } catch {
         // Ignore transient offline errors
@@ -640,6 +754,17 @@ export function App() {
   }, [panelToken, activeTeacher, activeDeckId, applyRemoteDeck]);
 
   const handleLockPanel = () => {
+    if (panelToken) {
+      reportSmartPanelState(panelToken, {
+        deckId: activeDeckId,
+        deckTitle,
+        questionIndex: currentIndex,
+        totalQuestions: questions.length,
+        timerRunning: false,
+        isChecked,
+        panelUnlocked: false,
+      }).catch(() => {});
+    }
     setTimerRunning(false);
     setActiveTeacher(null);
     setPanelToken('');

@@ -20,6 +20,13 @@ import {
   Users,
   Camera,
   Sparkles,
+  ChevronLeft,
+  ChevronRight,
+  Play,
+  Pause,
+  RotateCcw,
+  CheckCircle2,
+  Gamepad2,
 } from 'lucide-react';
 import {
   BoardLayout,
@@ -27,6 +34,8 @@ import {
   CanvasBackground,
   CloudPhotoItem,
   Question,
+  RemoteCommandType,
+  RemotePanelState,
   TeacherDeck,
   TeacherProfile,
 } from '../types';
@@ -46,6 +55,7 @@ import {
   loginTeacher,
   pushDeckLiveToPanel,
   saveTeacherDeck,
+  sendRemotePanelCommand,
   updateTeacherProfile,
 } from '../utils/api';
 import { PdfStudioModal } from './PdfStudioModal';
@@ -92,7 +102,9 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
   });
   const [me, setMe] = useState<TeacherProfile | null>(null);
   const [decks, setDecks] = useState<TeacherDeck[]>([]);
-  const [activeTab, setActiveTab] = useState<'decks' | 'interface' | 'admin'>('decks');
+  const [activeTab, setActiveTab] = useState<'decks' | 'remote' | 'interface' | 'admin'>('decks');
+  const [remoteState, setRemoteState] = useState<RemotePanelState | null>(null);
+  const [remoteBusy, setRemoteBusy] = useState<boolean>(false);
 
   const decksRef = useRef<TeacherDeck[]>(decks);
   decksRef.current = decks;
@@ -168,6 +180,7 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
         if (cancelled) return;
         setMe(res.teacher);
         setDecks(res.decks);
+        if (res.remote) setRemoteState(res.remote);
       })
       .catch(() => {
         if (cancelled) return;
@@ -202,6 +215,22 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
             decksRef.current = next;
             return next;
           });
+        } catch {
+          // Ignore malformed event
+        }
+      });
+      es.addEventListener('panel_state', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as { remote?: RemotePanelState };
+          if (data.remote) setRemoteState(data.remote);
+        } catch {
+          // Ignore malformed event
+        }
+      });
+      es.addEventListener('remote_command', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as { remote?: RemotePanelState };
+          if (data.remote) setRemoteState(data.remote);
         } catch {
           // Ignore malformed event
         }
@@ -261,6 +290,7 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
       setToken(res.token);
       setMe(res.teacher);
       setDecks(res.decks);
+      if (res.remote) setRemoteState(res.remote);
       setPasscode('');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Login failed.');
@@ -343,9 +373,54 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
     if (!token) return;
     try {
       const res = await pushDeckLiveToPanel(token, deckId);
+      setRemoteState((prev) => ({
+        deckId,
+        deckTitle: res.deckTitle,
+        questionIndex: 0,
+        totalQuestions: decksRef.current.find((d) => d.id === deckId)?.questions.length || 1,
+        timerRunning: false,
+        isChecked: false,
+        panelUnlocked: prev?.panelUnlocked ?? true,
+        commandSeq: Date.now(),
+        command: 'jump',
+        updatedAt: Date.now(),
+      }));
       showToast(`Pushed "${res.deckTitle}" live to Smart Panel!`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Push failed');
+    }
+  };
+
+  const handleRemoteAction = async (
+    action: RemoteCommandType,
+    deckIdOverride?: string,
+    questionIndex?: number
+  ) => {
+    if (!token || remoteBusy) return;
+    setRemoteBusy(true);
+    try {
+      const targetDeckId = deckIdOverride || remoteState?.deckId || editingDeck?.id || decks[0]?.id;
+      const res = await sendRemotePanelCommand(token, {
+        action,
+        deckId: targetDeckId,
+        questionIndex,
+      });
+      setRemoteState(res.remote);
+      if (action === 'prev' || action === 'next' || action === 'jump') {
+        showToast(`Classroom Panel → Q${res.remote.questionIndex + 1} / ${res.remote.totalQuestions}`);
+      } else if (action === 'timer_toggle') {
+        showToast('Sent Timer Start/Pause to classroom panel');
+      } else if (action === 'reveal_answer') {
+        showToast('Revealed Answer in classroom');
+      } else if (action === 'lock_panel') {
+        showToast('Classroom Smart Panel locked remotely');
+      } else {
+        showToast('Updated classroom panel');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Remote command failed');
+    } finally {
+      setRemoteBusy(false);
     }
   };
 
@@ -715,6 +790,14 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
         </button>
         <button
           type="button"
+          className={activeTab === 'remote' ? 'active' : ''}
+          onClick={() => setActiveTab('remote')}
+        >
+          <Gamepad2 size={15} />
+          <span>Remote Control</span>
+        </button>
+        <button
+          type="button"
           className={activeTab === 'interface' ? 'active' : ''}
           onClick={() => setActiveTab('interface')}
         >
@@ -825,6 +908,18 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm btn-secondary"
+                      onClick={() => {
+                        void handlePushLive(deck.id);
+                        setActiveTab('remote');
+                      }}
+                      title="Open Office Remote Control for this lesson on the classroom Smart Panel"
+                    >
+                      <Gamepad2 size={15} />
+                      <span>Remote</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
                       onClick={() => handlePushLive(deck.id)}
                       title="Send this lesson immediately to the already-unlocked Smart Panel"
                     >
@@ -845,6 +940,165 @@ export const MobileTeacherPortal: React.FC<MobileTeacherPortalProps> = ({
             </div>
           </div>
         )}
+
+        {/* TAB 1B: OFFICE / PHONE CLASSROOM REMOTE CONTROL */}
+        {activeTab === 'remote' && (() => {
+          const controlledDeck =
+            decks.find((d) => d.id === remoteState?.deckId) || editingDeck || decks[0] || null;
+          const totalQs = controlledDeck?.questions.length || 0;
+          const activeQIdx = Math.max(
+            0,
+            Math.min(Math.max(0, totalQs - 1), remoteState?.questionIndex ?? 0)
+          );
+          const activeQ = controlledDeck?.questions[activeQIdx] || null;
+          const isPanelOnline = remoteState?.panelUnlocked === true;
+
+          return (
+            <div className="mobile-stack-cards">
+              <div className="remote-status-card">
+                <div className="remote-status-head">
+                  <div className={`remote-live-badge ${isPanelOnline ? 'online' : 'standby'}`}>
+                    <span className="remote-dot" />
+                    <span>
+                      {isPanelOnline
+                        ? 'Classroom Panel Connected'
+                        : 'Unlock classroom panel once with a 6-digit code to control slides'}
+                    </span>
+                  </div>
+                  {controlledDeck && (
+                    <span className="remote-counter-badge">
+                      Q {activeQIdx + 1} / {totalQs}
+                    </span>
+                  )}
+                </div>
+
+                {decks.length > 0 && (
+                  <div className="remote-deck-picker">
+                    <label>
+                      <span>Active Classroom Lesson</span>
+                      <select
+                        value={controlledDeck?.id || ''}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          void handleRemoteAction('jump', nextId, 0);
+                        }}
+                      >
+                        {decks.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.title} ({d.questions.length} Qs)
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                {activeQ && (
+                  <div className="remote-now-playing">
+                    <div className="remote-now-label">Showing to Class Right Now</div>
+                    <div className="remote-now-title">
+                      Q{activeQIdx + 1}: {activeQ.title}
+                    </div>
+                    {activeQ.prompt && (
+                      <div className="remote-now-prompt">{activeQ.prompt}</div>
+                    )}
+                  </div>
+                )}
+
+                <div className="remote-nav-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary remote-nav-btn"
+                    disabled={remoteBusy || !controlledDeck || activeQIdx <= 0}
+                    onClick={() => handleRemoteAction('prev', controlledDeck?.id)}
+                  >
+                    <ChevronLeft size={18} />
+                    <span>Prev Question</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary remote-nav-btn"
+                    disabled={remoteBusy || !controlledDeck || activeQIdx >= totalQs - 1}
+                    onClick={() => handleRemoteAction('next', controlledDeck?.id)}
+                  >
+                    <span>Next Question</span>
+                    <ChevronRight size={18} />
+                  </button>
+                </div>
+
+                <div className="remote-quick-controls">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    disabled={remoteBusy}
+                    onClick={() => handleRemoteAction('timer_toggle', controlledDeck?.id)}
+                  >
+                    {remoteState?.timerRunning ? <Pause size={14} /> : <Play size={14} />}
+                    <span>{remoteState?.timerRunning ? 'Pause Timer' : 'Start Timer'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    disabled={remoteBusy}
+                    onClick={() => handleRemoteAction('timer_add', controlledDeck?.id)}
+                  >
+                    <span>+15s</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    disabled={remoteBusy}
+                    onClick={() => handleRemoteAction('timer_reset', controlledDeck?.id)}
+                  >
+                    <RotateCcw size={14} />
+                    <span>Reset</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-accent"
+                    disabled={remoteBusy}
+                    onClick={() => handleRemoteAction('reveal_answer', controlledDeck?.id)}
+                  >
+                    <CheckCircle2 size={14} />
+                    <span>Reveal Answer</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    disabled={remoteBusy}
+                    onClick={() => handleRemoteAction('lock_panel', controlledDeck?.id)}
+                  >
+                    <Lock size={14} />
+                    <span>Lock Panel</span>
+                  </button>
+                </div>
+              </div>
+
+              {controlledDeck && (
+                <div className="mobile-interface-card">
+                  <h2>Tap Any Page / Question to Show in Class</h2>
+                  <div className="remote-questions-grid">
+                    {controlledDeck.questions.map((q, idx) => (
+                      <button
+                        key={q.id}
+                        type="button"
+                        disabled={remoteBusy}
+                        className={`remote-q-tile ${idx === activeQIdx ? 'active' : ''}`}
+                        onClick={() => handleRemoteAction('jump', controlledDeck.id, idx)}
+                      >
+                        <div className="remote-q-tile-top">
+                          <span className="remote-q-num">Q{idx + 1}</span>
+                          {idx === activeQIdx && <span className="remote-q-live-tag">LIVE</span>}
+                        </div>
+                        <div className="remote-q-tile-title">{q.title || `Question ${idx + 1}`}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* TAB 2: INTERFACE & PASSCODE */}
         {activeTab === 'interface' && (
